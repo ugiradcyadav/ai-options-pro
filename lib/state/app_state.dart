@@ -379,6 +379,8 @@ class AppState extends ChangeNotifier {
       openPositionsCount: openPositions.where((p) => p.isOpen).length,
       todayNetRealizedPnlIst: todayNetRealizedPnlIst,
       openPositionsRiskInr: openPositionsRiskInr,
+      spotQuoteTimestampMs: engine.latestSpotQuoteTimestampMs(selectedIndex),
+      optionQuoteTimestampMs: engine.latestOptionQuoteTimestampMs(selectedIndex),
     );
   }
 
@@ -605,6 +607,14 @@ class AppState extends ChangeNotifier {
     final angelErr = AngelSmartApiEngine.instance.lastError.trim();
     final ageSec = engine.lastSyncTimestampMs > 0 ? engine.dataDelaySec.round() : 0;
     if (engine.dataHealth == DataHealthStatus.live) {
+      if (!engine.isQuoteFresh(selectedIndex)) {
+        final staleAge = engine.maxQuoteAgeSec(selectedIndex);
+        return TypedFeedHealthState(
+          level: FeedHealthLevel.delayed,
+          ageSec: staleAge,
+          reason: 'STALE DATA (${staleAge}s) — signals blocked',
+        );
+      }
       return TypedFeedHealthState(
         level: FeedHealthLevel.live,
         ageSec: 0,

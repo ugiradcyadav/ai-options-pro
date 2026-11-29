@@ -9,6 +9,9 @@ import '../../engine/ai_recalibration_engine.dart';
 import '../../engine/execution_engine.dart';
 import '../../state/app_state.dart';
 import '../theme/quant_theme.dart';
+import '../../data/option_chain_recorder.dart';
+import '../../engine/statutory_cost_service.dart';
+import '../widgets/phase3_control_dialogs.dart';
 import '../widgets/v2_control_dialogs.dart';
 import 'ai_model_lab_screen.dart';
 import 'api_setup_screen.dart';
@@ -269,6 +272,10 @@ class _SettingsScreenState extends State<SettingsScreen> {
                   _kvRow('Database Storage Usage',
                       '$dbSizeKb KB ($_storedBarsCount real bars)'),
                   _kvRow('Instrument Master', master.masterVersion),
+                      _kvRow(
+                        'Statutory Costs',
+                        'Eff ${StatutoryCostService.instance.current.effectiveDate} | Ver ${StatutoryCostService.instance.current.lastVerifiedDate}',
+                      ),
                   _kvRow('AI Model Status', ai.activeModel.version),
                   _kvRow(
                     'LIVE Mode Gate',
@@ -300,6 +307,22 @@ class _SettingsScreenState extends State<SettingsScreen> {
                     V2ControlDialogs.openDataAndStorageSheet(context,
                         onChanged: _refreshDbStats);
                   }),
+                  _tile(
+                    Icons.fiber_smart_record_outlined,
+                    'Option Chain Recorder (T9)',
+                    'NIFTY 50 & SENSEX ATM ±8 × 3 exp • ${OptionChainRecorder.instance.intervalMinutes}m interval',
+                    () {
+                      Phase3ControlDialogs.openChainRecorderSheet(context);
+                    },
+                  ),
+                  _tile(
+                    Icons.receipt_long_outlined,
+                    'Statutory Costs Config (T12)',
+                    'Eff ${StatutoryCostService.instance.current.effectiveDate} • Verified ${StatutoryCostService.instance.current.lastVerifiedDate}',
+                    () {
+                      Phase3ControlDialogs.openStatutoryCostsSheet(context);
+                    },
+                  ),
                 ],
               ),
             ),

@@ -116,6 +116,9 @@ class MtfStrategyEngine {
   }
 
   /// Stateless SINGLE SOURCE OF TRUTH called by both live AppState and per-contract BacktestEngine
+  /// T11: Maximum allowed spot/option quote age before blocking signals as STALE DATA
+  static const int defaultMaxQuoteAgeMs = 5000;
+
   static AiSignal evaluateEntry({
     required UnderlyingIndex index,
     required String expiry,
@@ -130,6 +133,9 @@ class MtfStrategyEngine {
     required double openPositionsRiskInr,
     StrategySettings? settingsOverride,
     int? timestampMsOverride,
+    int? spotQuoteTimestampMs,
+    int? optionQuoteTimestampMs,
+    int maxQuoteAgeMs = defaultMaxQuoteAgeMs,
   }) {
     final nowMs = timestampMsOverride ?? DateTime.now().millisecondsSinceEpoch;
     final settings = settingsOverride ?? StrategySettingsEngine.instance.current;
@@ -143,6 +149,44 @@ class MtfStrategyEngine {
       return _noTrade(
           index, expiry, nowMs, 'NO DATA: Missing live spot, expiry, or chain');
     }
+    // T11: Fresh-Quote Guard — block signals immediately when spot or option chain is stale
+    if (spotQuoteTimestampMs != null) {
+      final spotAgeMs = nowMs - spotQuoteTimestampMs;
+      if (spotQuoteTimestampMs <= 0 || spotAgeMs > maxQuoteAgeMs) {
+        final ageLabel = spotQuoteTimestampMs <= 0
+            ? 'missing'
+            : '${(spotAgeMs / 1000.0).toStringAsFixed(1)}s';
+        return _noTrade(
+          index,
+          expiry,
+          nowMs,
+          'STALE DATA: Spot quote age $ageLabel > ${(maxQuoteAgeMs / 1000.0).toStringAsFixed(0)}s',
+        );
+      }
+    }
+    int? effOptionTs = optionQuoteTimestampMs;
+    if (effOptionTs == null && timestampMsOverride == null) {
+      int maxRowTs = 0;
+      for (final r in chainRows) {
+        if (r.receivedAtMs > maxRowTs) maxRowTs = r.receivedAtMs;
+      }
+      if (maxRowTs > 0) effOptionTs = maxRowTs;
+    }
+    if (effOptionTs != null) {
+      final optAgeMs = nowMs - effOptionTs;
+      if (effOptionTs <= 0 || optAgeMs > maxQuoteAgeMs) {
+        final ageLabel = effOptionTs <= 0
+            ? 'missing'
+            : '${(optAgeMs / 1000.0).toStringAsFixed(1)}s';
+        return _noTrade(
+          index,
+          expiry,
+          nowMs,
+          'STALE DATA: Option chain age $ageLabel > ${(maxQuoteAgeMs / 1000.0).toStringAsFixed(0)}s',
+        );
+      }
+    }
+
     if (isPastEntryCutoffIst(nowMs)) {
       return _noTrade(index, expiry, nowMs,
           'BLOCKED: Past 15:10 IST entry cut-off (15:15 forced exit)');

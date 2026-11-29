@@ -8,7 +8,7 @@ class ForeverDatabase {
   static final ForeverDatabase instance = ForeverDatabase._();
   ForeverDatabase._();
 
-  static const int _dbVersion = 3;
+  static const int _dbVersion = 4;
   static const String _dbFileName = 'ai_options_pro_forever.db';
   Database? _db;
 
@@ -27,10 +27,14 @@ class ForeverDatabase {
 
   Future<void> _onCreate(Database db, int version) async {
     await _createCoreTables(db);
+    await _createRecordedChainTable(db);
   }
 
   Future<void> _onUpgrade(
       Database db, int oldVersion, int newVersion) async {
+    if (oldVersion < 4) {
+      await _createRecordedChainTable(db);
+    }
     if (oldVersion < 3) {
       // WP-2 Migration v3: Drop and recreate synthetic bar/signal/strategy tables empty
       await db.execute('DROP TABLE IF EXISTS one_min_bars');
@@ -494,5 +498,107 @@ class ForeverDatabase {
     final db = await database;
     final rows = await db.query('saved_strategies', orderBy: 'updated_at_ms DESC');
     return rows.map((e) => Map<String, dynamic>.from(e)).toList();
+  }
+
+  Future<void> _createRecordedChainTable(Database db) async {
+    await db.execute('''
+      CREATE TABLE IF NOT EXISTS recorded_chain_snapshots (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        timestamp_ms INTEGER NOT NULL,
+        ist_date TEXT NOT NULL,
+        index_name TEXT NOT NULL,
+        expiry TEXT NOT NULL,
+        strike INTEGER NOT NULL,
+        option_type TEXT NOT NULL,
+        contract_id TEXT NOT NULL,
+        lot_size INTEGER NOT NULL,
+        bid REAL,
+        ask REAL,
+        last_price REAL NOT NULL,
+        oi_lots INTEGER NOT NULL,
+        volume INTEGER NOT NULL,
+        iv REAL,
+        spot REAL NOT NULL,
+        futures REAL,
+        quote_timestamp_ms INTEGER NOT NULL,
+        source TEXT NOT NULL,
+        UNIQUE(timestamp_ms, index_name, expiry, strike, option_type)
+      )
+    ''');
+    await db.execute(
+      'CREATE INDEX IF NOT EXISTS idx_rec_chain_date_idx ON recorded_chain_snapshots(ist_date, index_name, expiry, timestamp_ms)',
+    );
+  }
+
+  Future<int> insertRecordedChainSnapshots(List> rows) async {
+    if (rows.isEmpty) return 0;
+    try {
+      final db = await database;
+      final batch = db.batch();
+      for (final row in rows) {
+        batch.insert(
+          'recorded_chain_snapshots',
+          row,
+          conflictAlgorithm: ConflictAlgorithm.replace,
+        );
+      }
+      await batch.commit(noResult: true);
+      return rows.length;
+    } catch (_err, _st) {
+      AppErrorLogger.record('forever_db', _err, _st);
+      return 0;
+    }
+  }
+
+  Future<List<String>> getRecordedChainDates({String? indexName}) async {
+    try {
+      final db = await database;
+      final rows = indexName == null
+          ? await db.rawQuery('SELECT DISTINCT ist_date FROM recorded_chain_snapshots ORDER BY ist_date DESC')
+          : await db.rawQuery('SELECT DISTINCT ist_date FROM recorded_chain_snapshots WHERE index_name = ? ORDER BY ist_date DESC', [indexName]);
+      return rows.map((r) => (r['ist_date'] ?? '').toString()).where((s) => s.isNotEmpty).toList();
+    } catch (_err, _st) {
+      AppErrorLogger.record('forever_db', _err, _st);
+      return const [];
+    }
+  }
+
+  Future<int> getRecordedChainSnapshotCount() async {
+    try {
+      final db = await database;
+      final res = await db.rawQuery('SELECT COUNT(*) AS cnt FROM recorded_chain_snapshots');
+      if (res.isEmpty) return 0;
+      return (res.first['cnt'] as num?)?.toInt() ?? 0;
+    } catch (_err, _st) {
+      AppErrorLogger.record('forever_db', _err, _st);
+      return 0;
+    }
+  }
+
+  Future<List>> loadRecordedChainRows({
+    required String indexName,
+    required String istDate,
+    String? expiry,
+  }) async {
+    try {
+      final db = await database;
+      if (expiry != null && expiry.isNotEmpty) {
+        return await db.query(
+          'recorded_chain_snapshots',
+          where: 'index_name = ? AND ist_date = ? AND expiry = ?',
+          whereArgs: [indexName, istDate, expiry],
+          orderBy: 'timestamp_ms ASC, strike ASC',
+        );
+      }
+      return await db.query(
+        'recorded_chain_snapshots',
+        where: 'index_name = ? AND ist_date = ?',
+        whereArgs: [indexName, istDate],
+        orderBy: 'timestamp_ms ASC, expiry ASC, strike ASC',
+      );
+    } catch (_err, _st) {
+      AppErrorLogger.record('forever_db', _err, _st);
+      return const [];
+    }
   }
 }

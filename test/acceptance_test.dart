@@ -9,6 +9,8 @@ import 'package:ai_options_pro/data/constituent_flow_engine.dart';
 import 'package:ai_options_pro/data/news_wire_engine.dart';
 import 'package:ai_options_pro/data/participant_oi_engine.dart';
 import 'package:ai_options_pro/data/instrument_master_service.dart';
+import 'package:ai_options_pro/data/option_chain_recorder.dart';
+import 'package:ai_options_pro/engine/statutory_cost_service.dart';
 import 'package:ai_options_pro/engine/backtest_engine.dart';
 import 'package:ai_options_pro/engine/execution_engine.dart';
 import 'package:ai_options_pro/engine/exit_manager.dart';
@@ -554,5 +556,146 @@ void main() {
       ).action,
       SignalAction.noTrade,
     );
+  });
+
+  group('Phase 3 (T9-T12) Data Foundation', () {
+    test('T10: Angel scrip master tick_size parses paise and rupee values cleanly', () {
+      expect(InstrumentMasterService.parseAngelTickSize('5.000000'), closeTo(0.05, 0.0001));
+      expect(InstrumentMasterService.parseAngelTickSize('0.05'), closeTo(0.05, 0.0001));
+    });
+
+    test('T12: Config-driven statutory costs update calculations without code change', () {
+      final prev = StatutoryCostService.instance.current;
+      try {
+        StatutoryCostService.instance.scheduleNotifier.value =
+            StatutoryCostSchedule.fromJson({
+          'schemaVersion': 1,
+          'effectiveDate': '2026-12-01',
+          'lastVerifiedDate': '2026-11-29',
+          'brokeragePerOrderInr': 10.0,
+          'sttSellOptionRate': 0.0020,
+          'nseExchangeTxnRate': 0.0003503,
+          'bseExchangeTxnRate': 0.000325,
+          'sebiTurnoverRate': 0.000001,
+          'stampDutyBuyRate': 0.00003,
+          'gstRate': 0.18,
+        }, isLocalOverride: true);
+        final c = RiskEngine.computeRoundTripCostsAndSlippage(
+          entryPremium: 100.0,
+          exitPremium: 120.0,
+          quantity: 75,
+        );
+        expect(c.brokerageInr, closeTo(20.0, 0.01));
+        expect(c.sttInr, closeTo(120.0 * 75 * 0.0020, 0.01));
+        expect(IndianOptionCostConfig.effectiveDate, '2026-12-01');
+      } finally {
+        StatutoryCostService.instance.scheduleNotifier.value = prev;
+      }
+    });
+
+    test('T11: Fresh-quote guard blocks stale spot and option chain with STALE DATA label', () {
+      final nowMs = DateTime.utc(2026, 11, 27, 5, 0).millisecondsSinceEpoch;
+      final row = StrikeRowSnapshot(
+        strike: 24500,
+        offset: 0,
+        ceSecurityId: '1001',
+        peSecurityId: '1002',
+        lotSize: 75,
+        ceLtp: 140.0,
+        peLtp: 135.0,
+        ceOi: 12000,
+        peOi: 14000,
+        ceVolume: 8000,
+        peVolume: 7500,
+        ceDelta: 0.5,
+        peDelta: -0.5,
+        ceGamma: 0.001,
+        peGamma: 0.001,
+        ceTheta: -12.0,
+        peTheta: -12.0,
+        ceVega: 8.0,
+        peVega: 8.0,
+        ceBid: 139.8,
+        ceAsk: 140.2,
+        peBid: 134.8,
+        peAsk: 135.2,
+        ceBidQty: 500,
+        ceAskQty: 450,
+        peBidQty: 480,
+        peAskQty: 460,
+        source: 'ANGEL_WS',
+        exchangeTimestampMs: nowMs - 1000,
+        receivedAtMs: nowMs - 1000,
+      );
+      final staleSpot = MtfStrategyEngine.evaluateEntry(
+        index: UnderlyingIndex.nifty50,
+        expiry: '2026-12-03',
+        spot: 24510.0,
+        dataHealth: DataHealthStatus.live,
+        chainRows: [row],
+        recentSpotBars: const [],
+        availableCapital: 100000,
+        riskConfig: const RiskConfig(),
+        openPositionsCount: 0,
+        todayNetRealizedPnlIst: 0,
+        openPositionsRiskInr: 0,
+        timestampMsOverride: nowMs,
+        spotQuoteTimestampMs: nowMs - 9000,
+        optionQuoteTimestampMs: nowMs - 1000,
+      );
+      expect(staleSpot.action, TradeAction.noTrade);
+      expect(staleSpot.riskNote, contains('STALE DATA'));
+
+      final staleChain = MtfStrategyEngine.evaluateEntry(
+        index: UnderlyingIndex.nifty50,
+        expiry: '2026-12-03',
+        spot: 24510.0,
+        dataHealth: DataHealthStatus.live,
+        chainRows: [row],
+        recentSpotBars: const [],
+        availableCapital: 100000,
+        riskConfig: const RiskConfig(),
+        openPositionsCount: 0,
+        todayNetRealizedPnlIst: 0,
+        openPositionsRiskInr: 0,
+        timestampMsOverride: nowMs,
+        spotQuoteTimestampMs: nowMs - 1000,
+        optionQuoteTimestampMs: nowMs - 8000,
+      );
+      expect(staleChain.action, TradeAction.noTrade);
+      expect(staleChain.riskNote, contains('STALE DATA'));
+    });
+
+    test('T9: Chain recorder enforces <1000 WS token cap and replays JSONL frames cleanly', () {
+      expect(OptionChainRecorder.maxTokensPerConnection, lessThan(1000));
+      const rec = RecordedChainRow(
+        timestampMs: 1764220200000,
+        istDate: '2026-11-27',
+        indexName: 'NIFTY 50',
+        expiry: '2026-12-03',
+        strike: 24500,
+        optionType: 'CE',
+        contractId: '99901',
+        lotSize: 75,
+        bid: 139.5,
+        ask: 140.0,
+        lastPrice: 139.8,
+        oiLots: 15000,
+        volume: 42000,
+        iv: 14.2,
+        spot: 24505.0,
+        futures: 24540.0,
+        quoteTimestampMs: 1764220199500,
+        source: 'WS_RECORDER',
+      );
+      final line = OptionChainRecorder.encodeRecordJsonl(rec);
+      final decoded = OptionChainRecorder.decodeRecordJsonl(line);
+      expect(decoded, isNotNull);
+      final frames = OptionChainRecorder.buildReplayFramesFromRows([decoded!]);
+      expect(frames.length, 1);
+      expect(frames.first.rows.first.strike, 24500);
+      expect(frames.first.rows.first.ceLtp, closeTo(139.8, 0.01));
+      expect(frames.first.futures, closeTo(24540.0, 0.01));
+    });
   });
 }

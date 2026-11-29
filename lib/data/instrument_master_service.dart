@@ -371,6 +371,12 @@ class InstrumentMasterService {
 
   double getTickSizeForIndex(UnderlyingIndex index) => _tickSizeByIndex[index] ?? 0.05;
 
+  ResolvedFutureContract? getNearestFutureForIndex(UnderlyingIndex index) {
+    final list = _futuresByIndex[index];
+    if (list == null || list.isEmpty) return null;
+    return list.first;
+  }
+
   List<int> getAvailableStrikesForExpiry(UnderlyingIndex index, String expiryIso) {
     final strikes = <int>{};
     for (final c in _contractsByKey.values) {

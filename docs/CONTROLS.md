@@ -9,12 +9,12 @@
 - **First-Run Disclaimer Gate (`disclaimer_screen.dart`):** Requires explicit acknowledgment before entering the terminal.
 
 ## Bottom Navigation Tabs (`lib/main.dart`)
-1. **Home (`home_screen.dart`):** Live Feed Health chip (tap for error diagnostics), Global Macro strip, 2x2 Index grid with sparklines, Minor Intraday & 0-DTE Desk, Measured Regime, Quick Trade Intelligence, NSE Participant OI, Journal Heatmap, ATM ±2 Watchlist, Official Announcements Wire.
+1. **Home (`home_screen.dart`):** Live Feed Health chip (`LIVE` / `DELAYED` / `STALE DATA` / `FAILED` — tap for error diagnostics), Global Macro strip, Index grid with sparklines, Minor Intraday & 0-DTE Desk, Measured Regime, Quick Trade Intelligence, NSE Participant OI, Journal Heatmap, ATM ±2 Watchlist, Official Announcements Wire.
 2. **Market (`option_chain_screen.dart` + `pulse_flow_screen.dart`):** Index/expiry switcher, Pulse & Flow, Option Chain & OI, IV & Greeks.
-3. **Signals (`signals_screen.dart` -> `signal_details_screen.dart`):** Paper trade signal analysis and strike breakdown.
+3. **Signals (`signals_screen.dart` -> `signal_details_screen.dart`):** Paper trade signal analysis with Fresh-Quote Guard (`STALE DATA` block >5s).
 4. **Orders (`positions_screen.dart`):** Paper positions, simulated fills, P&L tracking, manual paper exit. Zero live orders.
 5. **More (`settings_screen.dart`):**
-   - **Broker Setup (`api_setup_screen.dart`):** Angel One SmartAPI encrypted storage setup, `Remember PIN` (defaults to OFF), Auto-TOTP opt-in, and confirmed **Wipe Credentials** button.
-   - **Backtest (`backtest_screen.dart`):** On-device backtest, ML training, Monte Carlo simulations.
-   - **AI Models (`ai_model_lab_screen.dart`):** Model diagnostics and calibration metrics.
-   - **Storage:** Local SQLite tables and recorded snapshots.
+   - **Broker Setup (`api_setup_screen.dart`):** Angel One SmartAPI encrypted storage setup, `Remember PIN` (default OFF), Auto-TOTP opt-in, and confirmed **Wipe Credentials** button.
+   - **Option Chain Recorder (T9):** Configure 1–5 min snapshot interval for NIFTY 50 & SENSEX ATM ±8 × 3 expiries (SQLite + daily JSONL), capture manual snapshots, and verify replay frames.
+   - **Statutory Costs Config (T12):** View `effectiveDate` & `lastVerifiedDate` and edit brokerage/STT/exchange/SEBI/stamp/GST rates via local JSON override without rebuilding.
+   - **Backtest (`backtest_screen.dart`)**, **AI Models (`ai_model_lab_screen.dart`)**, and **Database Storage**.

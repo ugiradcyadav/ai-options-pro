@@ -11,6 +11,7 @@ import 'angel_smartapi_engine.dart';
 import 'angel_ws_streamer.dart';
 import 'forever_db.dart';
 import 'instrument_master_service.dart';
+import 'option_chain_recorder.dart';
 
 abstract class MarketDataProvider {
   DataHealthStatus get dataHealth;
@@ -275,22 +276,49 @@ class MarketDataEngine implements MarketDataProvider {
       }
     }
 
-    final sig = '${index.label}|${selectedExpiry[index]}|${foTokens.join(",")}';
-    if (sig == _lastSubscribedSignature) return;
-    _lastSubscribedSignature = sig;
-
-    final subMap = <int, List<String>>{
-      AngelWsStreamer.exchNseCm: nseSpotTokens,
-      AngelWsStreamer.exchBseCm: bseSpotTokens,
+    // T9: Merge NIFTY 50 & SENSEX ATM +/- 8 x 3 expiries recorder tokens under 1,000-token cap
+    final mergedByExch = <int, Set<String>>{
+      AngelWsStreamer.exchNseCm: nseSpotTokens.toSet(),
+      AngelWsStreamer.exchBseCm: bseSpotTokens.toSet(),
     };
     if (foTokens.isNotEmpty) {
-      subMap[index.wsFoExchType] = foTokens;
+      mergedByExch.putIfAbsent(index.wsFoExchType, () => <String>{}).addAll(foTokens);
     }
+    int currentCount = 0;
+    mergedByExch.forEach((_, s) => currentCount += s.length);
+    final recTokens = OptionChainRecorder.instance.buildSubscriptionTokensByExchange(
+      spotPrices: spotPrices,
+      reservedTokens: currentCount,
+    );
+    recTokens.forEach((exch, list) {
+      final target = mergedByExch.putIfAbsent(exch, () => <String>{});
+      for (final tok in list) {
+        if (currentCount >= OptionChainRecorder.maxTokensPerConnection) break;
+        if (target.add(tok)) currentCount++;
+      }
+    });
+
+    final subMap = <int, List<String>>{};
+    final sigBuf = StringBuffer()
+      ..write(index.label)
+      ..write('|')
+      ..write(selectedExpiry[index] ?? '');
+    final sortedExchs = mergedByExch.keys.toList()..sort();
+    for (final exch in sortedExchs) {
+      final list = mergedByExch[exch]!.toList()..sort();
+      if (list.isNotEmpty) {
+        subMap[exch] = list;
+        sigBuf..write('|')..write(exch)..write(':')..write(list.join(','));
+      }
+    }
+    final sig = sigBuf.toString();
+    if (sig == _lastSubscribedSignature) return;
+    _lastSubscribedSignature = sig;
     ws.subscribeTokens(subMap);
   }
-
   void _handleWsTick(LiveWsTick tick) {
     MicrostructureEngine.instance.ingestTick(tick);
+    OptionChainRecorder.instance.ingestTick(tick);
 
     final nowMs = tick.receivedAtMs;
     lastSyncTimestampMs = nowMs;
@@ -305,6 +333,7 @@ class MarketDataEngine implements MarketDataProvider {
     final spotIdx = _spotTokenToIndex[tick.token];
     if (spotIdx != null) {
       spotPrices[spotIdx] = tick.ltp;
+      spotQuoteTimestampMs[spotIdx] = nowMs;
       if (tick.changePct != null) {
         spotChangePct[spotIdx] = tick.changePct!;
       }
@@ -331,6 +360,7 @@ class MarketDataEngine implements MarketDataProvider {
               )
             : null;
 
+        optionQuoteTimestampMs[target.index] = nowMs;
         rows[target.rowIndex] = target.isCall
             ? cur.copyWith(
                 ceLtp: tick.ltp,
@@ -612,21 +642,68 @@ class MarketDataEngine implements MarketDataProvider {
   /// Rate-limit-safe reconciliation loop: 6s when WebSocket v2 is active, 2s fallback if WS drops
   bool _isPaused = false;
 
+  // T11: Per-index fresh-quote timestamps (milliseconds since epoch)
+  final Map<UnderlyingIndex, int> spotQuoteTimestampMs = {};
+  final Map<UnderlyingIndex, int> optionQuoteTimestampMs = {};
+
+  int _maxChainReceivedAtMs(UnderlyingIndex index) {
+    final rows = optionChainRows[index] ?? const <StrikeRowSnapshot>[];
+    int maxTs = 0;
+    for (final r in rows) {
+      if (r.receivedAtMs > maxTs) maxTs = r.receivedAtMs;
+    }
+    return maxTs;
+  }
+
+  int latestSpotQuoteTimestampMs(UnderlyingIndex index) {
+    final ts = spotQuoteTimestampMs[index] ?? 0;
+    if (ts > 0) return ts;
+    // Fallback to initial REST snapshot timestamp before first WS spot tick
+    if (!AngelWsStreamer.instance.isConnected && (spotPrices[index] ?? 0.0) > 0) {
+      return _maxChainReceivedAtMs(index);
+    }
+    return 0;
+  }
+
+  int latestOptionQuoteTimestampMs(UnderlyingIndex index) {
+    final wsTs = optionQuoteTimestampMs[index] ?? 0;
+    final rowTs = _maxChainReceivedAtMs(index);
+    return wsTs > rowTs ? wsTs : rowTs;
+  }
+
+  bool isQuoteFresh(UnderlyingIndex index, {int maxAgeMs = 5000}) {
+    final nowMs = DateTime.now().millisecondsSinceEpoch;
+    final sTs = latestSpotQuoteTimestampMs(index);
+    final oTs = latestOptionQuoteTimestampMs(index);
+    if (sTs <= 0 || oTs <= 0) return false;
+    return (nowMs - sTs) <= maxAgeMs && (nowMs - oTs) <= maxAgeMs;
+  }
+
+  int maxQuoteAgeSec(UnderlyingIndex index) {
+    final nowMs = DateTime.now().millisecondsSinceEpoch;
+    final sTs = latestSpotQuoteTimestampMs(index);
+    final oTs = latestOptionQuoteTimestampMs(index);
+    if (sTs <= 0 || oTs <= 0) return 999;
+    final sAge = nowMs - sTs;
+    final oAge = nowMs - oTs;
+    final worst = sAge > oAge ? sAge : oAge;
+    return (worst / 1000.0).ceil().clamp(0, 999);
+  }
+
   void pauseFeed() {
     _isPaused = true;
     _pollTimer?.cancel();
     _pollTimer = null;
     _uiNotifyTimer?.cancel();
     _uiNotifyTimer = null;
+    OptionChainRecorder.instance.pause();
     unawaited(AngelWsStreamer.instance.disconnect());
   }
 
   void resumeFeed() {
     if (!_isPaused) return;
     _isPaused = false;
-    AngelSmartApiEngine.instance.onSessionRenewed = () {
-      unawaited(reconnectAngelWebSocketAfterRenewal());
-    };
+    OptionChainRecorder.instance.resume();
     if (AngelSmartApiEngine.instance.isConfigured) {
       unawaited(_connectAngelWebSocket());
       _startHighFrequencyStreamer();
@@ -634,6 +711,7 @@ class MarketDataEngine implements MarketDataProvider {
   }
 
   void _startHighFrequencyStreamer() {
+    unawaited(OptionChainRecorder.instance.initializeAndStart());
     _pollTimer?.cancel();
     _pollTimer = Timer.periodic(highFreqRefreshInterval, (_) async {
       if (_isPaused) return;
@@ -644,8 +722,20 @@ class MarketDataEngine implements MarketDataProvider {
       if (nowMs - _lastRestSnapshotMs < minRestGapMs) return;
       if (_isFetchingTick) return;
       _isFetchingTick = true;
+      final targetIdx = activeStreamingIndex;
+      final beforeRowTs = _maxChainReceivedAtMs(targetIdx);
       try {
-        await fetchOptionChainSnapshot(activeStreamingIndex);
+        await fetchOptionChainSnapshot(targetIdx);
+        final afterRowTs = _maxChainReceivedAtMs(targetIdx);
+        if (afterRowTs > beforeRowTs) {
+          optionQuoteTimestampMs[targetIdx] = afterRowTs;
+          if ((spotPrices[targetIdx] ?? 0.0) > 0 &&
+              (spotQuoteTimestampMs[targetIdx] ?? 0) < afterRowTs) {
+            spotQuoteTimestampMs[targetIdx] = afterRowTs;
+            OptionChainRecorder.instance.updateSpotPrice(
+              targetIdx, spotPrices[targetIdx]!, afterRowTs);
+          }
+        }
       } catch (_err, _st) { AppErrorLogger.record('market_data_engine', _err, _st); }
       finally {
         _isFetchingTick = false;
@@ -660,6 +750,7 @@ class MarketDataEngine implements MarketDataProvider {
     _pollTimer = null;
     _uiNotifyTimer?.cancel();
     _uiNotifyTimer = null;
+    OptionChainRecorder.instance.disposeRecorder();
     unawaited(AngelWsStreamer.instance.disconnect());
   }
 }
