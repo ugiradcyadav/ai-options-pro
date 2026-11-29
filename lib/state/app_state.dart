@@ -607,7 +607,7 @@ class AppState extends ChangeNotifier {
     final angelErr = AngelSmartApiEngine.instance.lastError.trim();
     final ageSec = engine.lastSyncTimestampMs > 0 ? engine.dataDelaySec.round() : 0;
     if (engine.dataHealth == DataHealthStatus.live) {
-      if (!engine.isQuoteFresh(selectedIndex)) {
+      if (!engine.isIndexQuoteFresh(selectedIndex)) {
         final staleAge = engine.maxQuoteAgeSec(selectedIndex);
         return TypedFeedHealthState(
           level: FeedHealthLevel.delayed,

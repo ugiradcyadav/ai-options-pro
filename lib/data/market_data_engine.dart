@@ -671,7 +671,7 @@ class MarketDataEngine implements MarketDataProvider {
     return wsTs > rowTs ? wsTs : rowTs;
   }
 
-  bool isQuoteFresh(UnderlyingIndex index, {int maxAgeMs = 5000}) {
+  bool isIndexQuoteFresh(UnderlyingIndex index, {int maxAgeMs = 5000}) {
     final nowMs = DateTime.now().millisecondsSinceEpoch;
     final sTs = latestSpotQuoteTimestampMs(index);
     final oTs = latestOptionQuoteTimestampMs(index);

@@ -530,7 +530,7 @@ class ForeverDatabase {
     );
   }
 
-  Future<int> insertRecordedChainSnapshots(List> rows) async {
+  Future<int> insertRecordedChainSnapshots(List<Map<String, dynamic>> rows) async {
     if (rows.isEmpty) return 0;
     try {
       final db = await database;
@@ -575,7 +575,7 @@ class ForeverDatabase {
     }
   }
 
-  Future<List>> loadRecordedChainRows({
+  Future<List<Map<String, dynamic>>> loadRecordedChainRows({
     required String indexName,
     required String istDate,
     String? expiry,

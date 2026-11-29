@@ -10,6 +10,7 @@ import 'package:ai_options_pro/data/news_wire_engine.dart';
 import 'package:ai_options_pro/data/participant_oi_engine.dart';
 import 'package:ai_options_pro/data/instrument_master_service.dart';
 import 'package:ai_options_pro/data/option_chain_recorder.dart';
+import 'package:ai_options_pro/engine/risk_engine.dart';
 import 'package:ai_options_pro/engine/statutory_cost_service.dart';
 import 'package:ai_options_pro/engine/backtest_engine.dart';
 import 'package:ai_options_pro/engine/execution_engine.dart';
@@ -643,7 +644,7 @@ void main() {
         spotQuoteTimestampMs: nowMs - 9000,
         optionQuoteTimestampMs: nowMs - 1000,
       );
-      expect(staleSpot.action, TradeAction.noTrade);
+      expect(staleSpot.action, SignalAction.noTrade);
       expect(staleSpot.riskNote, contains('STALE DATA'));
 
       final staleChain = MtfStrategyEngine.evaluateEntry(
@@ -662,7 +663,7 @@ void main() {
         spotQuoteTimestampMs: nowMs - 1000,
         optionQuoteTimestampMs: nowMs - 8000,
       );
-      expect(staleChain.action, TradeAction.noTrade);
+      expect(staleChain.action, SignalAction.noTrade);
       expect(staleChain.riskNote, contains('STALE DATA'));
     });
 
