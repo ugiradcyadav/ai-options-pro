@@ -24,9 +24,9 @@ jobs:
           path: |
             ~/.gradle/caches
             ~/.gradle/wrapper
-          key: gradle-v2-${{ runner.os }}-${{ hashFiles('pubspec.yaml') }}
+          key: gradle-v3-${{ runner.os }}-${{ hashFiles('pubspec.yaml') }}
           restore-keys: |
-            gradle-v2-${{ runner.os }}-
+            gradle-v3-${{ runner.os }}-
 
       - name: Configure Google Maven Central Mirror (Fix 429 Rate Limit)
         run: |
@@ -45,6 +45,7 @@ jobs:
           cp -r lib lib_bak
           cp -r test test_bak
           cp -r assets assets_bak
+          rm -rf android
           flutter create --platforms=android --project-name ai_options_pro --org com.sadhuai.trading .
           cp pubspec.yaml.bak pubspec.yaml
           cp -r lib_bak/* lib/
@@ -57,8 +58,11 @@ jobs:
           grep -q 'android:allowBackup=' android/app/src/main/AndroidManifest.xml || sed -i 's/<application/<application android:allowBackup="false" android:fullBackupContent="false"/' android/app/src/main/AndroidManifest.xml
           sed -i 's/android:label="[^"]*"/android:label="Sadhu AI"/' android/app/src/main/AndroidManifest.xml
           find android/app/src/main/kotlin -name "MainActivity.kt" -exec sed -i 's/FlutterActivity/FlutterFragmentActivity/g' {} +
-          sed -i 's/kotlin-version = ".*"/kotlin-version = "1.8.22"/g' android/settings.gradle || true
-          sed -i 's/id "org.jetbrains.kotlin.android" version ".*"/id "org.jetbrains.kotlin.android" version "1.8.22"/g' android/settings.gradle || true
+          sed -i 's|gradle-.*-all.zip|gradle-8.7-all.zip|g' android/gradle/wrapper/gradle-wrapper.properties
+          sed -i 's/id "com.android.application" version "[^"]*"/id "com.android.application" version "8.5.2"/g' android/settings.gradle
+          sed -i 's/id "org.jetbrains.kotlin.android" version "[^"]*"/id "org.jetbrains.kotlin.android" version "1.9.24"/g' android/settings.gradle
+          sed -i 's/compileSdk = .*/compileSdk = 35/; s/compileSdkVersion .*/compileSdkVersion 35/' android/app/build.gradle
+          grep -E "distributionUrl|com.android.application|kotlin.android|compileSdk" android/gradle/wrapper/gradle-wrapper.properties android/settings.gradle android/app/build.gradle
           python3 -c "import PIL" 2>/dev/null || python3 -m pip install --quiet pillow
           python3 .github/generate_icon.py
 
