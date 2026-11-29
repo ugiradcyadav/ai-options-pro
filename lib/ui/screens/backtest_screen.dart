@@ -2,9 +2,9 @@ import 'dart:math' as math;
 import 'package:flutter/material.dart';
 import '../../core/models.dart';
 import '../../core/ui_haptics.dart';
-import '../../data/dhan_data_engine.dart';
+import '../../data/market_data_engine.dart';
 import '../../data/forever_db.dart';
-import '../../data/scrip_master_engine.dart';
+import '../../data/instrument_master_service.dart';
 import '../../engine/backtest_engine.dart';
 import '../../engine/monte_carlo_engine.dart';
 import '../../engine/quantstats_engine.dart';
@@ -56,8 +56,8 @@ class _BacktestScreenState extends State<BacktestScreen> {
     final idx = widget.appState.selectedIndex;
     final bars = await ForeverDatabase.instance
         .getRecentBars(indexName: idx.label, limit: 800);
-    final lotSize = ScripMasterEngine.instance.getLotSizeForIndex(idx) ?? 0;
-    final cap = DhanDataEngine.instance.availableTradingCapital ?? 0.0;
+    final lotSize = InstrumentMasterService.instance.getLotSizeForIndex(idx) ?? 0;
+    final cap = MarketDataEngine.instance.availableTradingCapital ?? 0.0;
     final simCap = cap > 0 ? cap : 50000.0;
 
     final rep = BacktestEngine.runRealisticBacktest(
@@ -114,7 +114,7 @@ class _BacktestScreenState extends State<BacktestScreen> {
     final settings = StrategySettingsEngine.instance.current;
     final mlRep = widget.appState.sadhuMlReport;
     final rep = _report ?? widget.appState.lastBacktestReport;
-    final _rawCap = DhanDataEngine.instance.availableTradingCapital ?? 0.0;
+    final _rawCap = MarketDataEngine.instance.availableTradingCapital ?? 0.0;
     final startCap = _rawCap > 0 ? _rawCap : 50000.0;
 
     final List<double> equityPoints = [startCap];

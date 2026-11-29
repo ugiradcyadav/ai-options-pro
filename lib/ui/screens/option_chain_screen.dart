@@ -3,7 +3,7 @@ import 'package:flutter/material.dart';
 import '../../core/models.dart';
 import '../../core/ui_haptics.dart';
 import '../../data/angel_ws_streamer.dart';
-import '../../data/dhan_data_engine.dart';
+import '../../data/market_data_engine.dart';
 import '../../data/forever_db.dart';
 import '../../engine/iv_grid_engine.dart';
 import '../../engine/math_greeks.dart';
@@ -181,7 +181,7 @@ class _OptionChainScreenState extends State<OptionChainScreen> {
   @override
   Widget build(BuildContext context) {
     final idx = widget.appState.selectedIndex;
-    final engine = DhanDataEngine.instance;
+    final engine = MarketDataEngine.instance;
     final expiries = engine.availableExpiries[idx] ?? const <String>[];
     final currentExp = (engine.selectedExpiry[idx]?.isNotEmpty == true &&
             expiries.contains(engine.selectedExpiry[idx]))

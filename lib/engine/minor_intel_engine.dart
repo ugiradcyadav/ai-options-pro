@@ -2,7 +2,7 @@ import 'dart:math' as math;
 import '../core/models.dart';
 import '../data/angel_smartapi_engine.dart';
 import '../data/constituent_flow_engine.dart';
-import '../data/scrip_master_engine.dart';
+import '../data/instrument_master_service.dart';
 import '../data/strike_selector.dart';
 
 class FuturesBasisSnapshot {
@@ -171,7 +171,7 @@ class MinorIntelEngine {
     }
     if (_basisInFlight[idx] == true) return prev;
 
-    final fut = ScripMasterEngine.instance.getNearestFutureForIndex(idx);
+    final fut = InstrumentMasterService.instance.getNearestFutureForIndex(idx);
     if (fut == null) return prev;
 
     final angel = AngelSmartApiEngine.instance;

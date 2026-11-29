@@ -1,6 +1,6 @@
 import 'package:flutter/material.dart';
 import '../../data/angel_smartapi_engine.dart';
-import '../../data/dhan_data_engine.dart';
+import '../../data/market_data_engine.dart';
 import '../theme/quant_theme.dart';
 
 class ApiSetupScreen extends StatefulWidget {
@@ -69,7 +69,7 @@ class _ApiSetupScreenState extends State<ApiSetupScreen> {
     );
 
     if (ok) {
-      await DhanDataEngine.instance.initializeAndStart();
+      await MarketDataEngine.instance.initializeAndStart();
       if (!mounted) return;
       setState(() {
         _isBusy = false;
@@ -126,11 +126,11 @@ class _ApiSetupScreenState extends State<ApiSetupScreen> {
       _statusIsError = false;
     });
 
-    DhanDataEngine.instance.disposeEngine();
+    MarketDataEngine.instance.disposeEngine();
     await AngelSmartApiEngine.instance.wipeAllCredentials();
-    DhanDataEngine.instance.isConnected = false;
-    DhanDataEngine.instance.activeDataSource = 'NONE';
-    DhanDataEngine.instance.connectionStatusText =
+    MarketDataEngine.instance.isConnected = false;
+    MarketDataEngine.instance.activeDataSource = 'NONE';
+    MarketDataEngine.instance.connectionStatusText =
         'NO DATA - Credentials wiped';
 
     if (!mounted) return;

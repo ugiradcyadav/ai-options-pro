@@ -2,9 +2,9 @@ import 'package:flutter/material.dart';
 import 'package:intl/intl.dart' hide TextDirection;
 import '../../core/models.dart';
 import '../../data/angel_smartapi_engine.dart';
-import '../../data/dhan_data_engine.dart';
+import '../../data/market_data_engine.dart';
 import '../../data/forever_db.dart';
-import '../../data/scrip_master_engine.dart';
+import '../../data/instrument_master_service.dart';
 import '../../engine/ai_recalibration_engine.dart';
 import '../../engine/execution_engine.dart';
 import '../../state/app_state.dart';
@@ -140,10 +140,10 @@ class _SettingsScreenState extends State<SettingsScreen> {
 
   @override
   Widget build(BuildContext context) {
-    final engine = DhanDataEngine.instance;
+    final engine = MarketDataEngine.instance;
     final angel = AngelSmartApiEngine.instance;
     final ai = AiRecalibrationEngine.instance;
-    final master = ScripMasterEngine.instance;
+    final master = InstrumentMasterService.instance;
     final riskCfg = widget.appState.riskConfig;
     final health = engine.dataHealth;
 

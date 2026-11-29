@@ -5,13 +5,13 @@ import 'package:flutter/foundation.dart';
 import '../core/models.dart';
 import '../data/constituent_flow_engine.dart';
 import '../data/angel_smartapi_engine.dart';
-import '../data/dhan_data_engine.dart';
+import '../data/market_data_engine.dart';
 import '../data/flow_data_engine.dart';
 import '../data/forever_db.dart';
 import '../data/macro_data_engine.dart';
 import '../data/news_wire_engine.dart';
 import '../data/participant_oi_engine.dart';
-import '../data/scrip_master_engine.dart';
+import '../data/instrument_master_service.dart';
 import '../engine/ai_recalibration_engine.dart';
 import '../engine/backtest_engine.dart';
 import '../engine/execution_engine.dart';
@@ -76,7 +76,7 @@ class AppState extends ChangeNotifier {
       tradingMode == TradingMode.live && ExecutionEngine.liveTradingUnlocked;
   AiSignal? get activeSignal => currentSignal;
   BacktestReport? get lastBacktestReport => latestBacktest;
-  DataHealthStatus get dataHealth => DhanDataEngine.instance.dataHealth;
+  DataHealthStatus get dataHealth => MarketDataEngine.instance.dataHealth;
 
   MeasuredRegimeSnapshot get activeRegime =>
       measuredRegimes[selectedIndex] ??
@@ -142,12 +142,12 @@ class AppState extends ChangeNotifier {
       riskConfig = const RiskConfig();
     }
 
-    DhanDataEngine.instance.activeStreamingIndex = selectedIndex;
-    DhanDataEngine.instance.onDataUpdated = () {
+    MarketDataEngine.instance.activeStreamingIndex = selectedIndex;
+    MarketDataEngine.instance.onDataUpdated = () {
       _onMarketTick();
     };
 
-    unawaited(DhanDataEngine.instance.initializeAndStart());
+    unawaited(MarketDataEngine.instance.initializeAndStart());
     unawaited(refreshAllIntelligenceLayers(force: true));
 
     _supervisorTimer?.cancel();
@@ -164,14 +164,14 @@ class AppState extends ChangeNotifier {
   }
 
   Future<void> refreshAllIntelligenceLayers({bool force = false}) async {
-    final engine = DhanDataEngine.instance;
-    final needMaster = !ScripMasterEngine.instance.isLoaded ||
+    final engine = MarketDataEngine.instance;
+    final needMaster = !InstrumentMasterService.instance.isLoaded ||
         (engine.availableExpiries[selectedIndex]?.isEmpty ?? true);
     if (needMaster) {
-      final ok = await ScripMasterEngine.instance.loadOrRefreshMaster();
+      final ok = await InstrumentMasterService.instance.loadOrRefreshMaster();
       if (ok) {
         for (final idx in UnderlyingIndex.values) {
-          final exps = ScripMasterEngine.instance.getExpiriesForIndex(idx);
+          final exps = InstrumentMasterService.instance.getExpiriesForIndex(idx);
           engine.availableExpiries[idx] = exps;
           if (exps.isNotEmpty && (engine.selectedExpiry[idx] ?? '').isEmpty) {
             engine.selectedExpiry[idx] = exps.first;
@@ -212,7 +212,7 @@ class AppState extends ChangeNotifier {
     final nowMs = DateTime.now().millisecondsSinceEpoch;
     final hasOpenPos = openPositions.any((p) => p.isOpen);
     final engineLive =
-        DhanDataEngine.instance.dataHealth != DataHealthStatus.disconnected;
+        MarketDataEngine.instance.dataHealth != DataHealthStatus.disconnected;
     if (AngelSmartApiEngine.instance.isConfigured &&
         AngelSmartApiEngine.instance.needsProactiveRenewal()) {
       unawaited(AngelSmartApiEngine.instance.checkAndRenewSessionIfNeeded());
@@ -228,7 +228,7 @@ class AppState extends ChangeNotifier {
     if (_evalExitLock) return;
     _evalExitLock = true;
     try {
-      final engine = DhanDataEngine.instance;
+      final engine = MarketDataEngine.instance;
       final quoteMap = <String, StrikeRowSnapshot>{};
       for (final idx in UnderlyingIndex.values) {
         for (final r in (engine.optionChainRows[idx] ?? const [])) {
@@ -268,9 +268,9 @@ class AppState extends ChangeNotifier {
 
   void setSelectedUnderlying(UnderlyingIndex index) {
     selectedIndex = index;
-    DhanDataEngine.instance.switchActiveIndex(index);
+    MarketDataEngine.instance.switchActiveIndex(index);
     unawaited(ConstituentFlowEngine.instance.refreshForIndex(index));
-    final sp = DhanDataEngine.instance.spotPrices[index] ?? 0.0;
+    final sp = MarketDataEngine.instance.spotPrices[index] ?? 0.0;
     if (sp > 0) {
       unawaited(MinorIntelEngine.instance.refreshFuturesBasis(index, sp));
     }
@@ -314,7 +314,7 @@ class AppState extends ChangeNotifier {
   }
 
   Future<void> _evaluateCurrentIndexSignal() async {
-    final engine = DhanDataEngine.instance;
+    final engine = MarketDataEngine.instance;
     final rows = engine.optionChainRows[selectedIndex] ?? const [];
     final exp = engine.selectedExpiry[selectedIndex] ?? '';
     final spot = engine.spotPrices[selectedIndex] ?? 0.0;
@@ -383,7 +383,7 @@ class AppState extends ChangeNotifier {
   }
 
   void _updateOpenPositionsLtp() {
-    final engine = DhanDataEngine.instance;
+    final engine = MarketDataEngine.instance;
     for (int i = 0; i < openPositions.length; i++) {
       final p = openPositions[i];
       if (!p.isOpen) continue;
@@ -430,7 +430,7 @@ class AppState extends ChangeNotifier {
       int? askQty;
       int quoteAgeMs = 999999;
       final nowMs = DateTime.now().millisecondsSinceEpoch;
-      final rows = DhanDataEngine.instance.optionChainRows[sig.index] ?? const [];
+      final rows = MarketDataEngine.instance.optionChainRows[sig.index] ?? const [];
       for (final r in rows) {
         if (r.ceSecurityId == sig.securityId) {
           bid = r.ceBid;
@@ -447,7 +447,7 @@ class AppState extends ChangeNotifier {
         }
       }
 
-      if (quoteAgeMs > DhanDataEngine.staleQuoteThresholdMs) {
+      if (quoteAgeMs > MarketDataEngine.staleQuoteThresholdMs) {
         await ForeverDatabase.instance.logAuditEvent(
           category: 'STALE_CONTRACT_BLOCKED',
           message:
@@ -488,7 +488,7 @@ class AppState extends ChangeNotifier {
     double liveLtp = p.currentLtp > 0 ? p.currentLtp : p.avgEntryPrice;
     for (final u in UnderlyingIndex.values) {
       if (u.label != p.indexName) continue;
-      for (final r in (DhanDataEngine.instance.optionChainRows[u] ?? const [])) {
+      for (final r in (MarketDataEngine.instance.optionChainRows[u] ?? const [])) {
         if (r.ceSecurityId == p.securityId) {
           liveLtp = r.ceLtp > 0 ? r.ceLtp : liveLtp;
           bid = r.ceBid;
@@ -595,13 +595,13 @@ class AppState extends ChangeNotifier {
     latestBacktest = await BacktestEngine.runBacktest(
       index: selectedIndex,
       riskConfig: riskConfig,
-      availableCapital: DhanDataEngine.instance.availableTradingCapital,
+      availableCapital: MarketDataEngine.instance.availableTradingCapital,
     );
     notifyListeners();
   }
 
   TypedFeedHealthState _buildFeedHealthState() {
-    final engine = DhanDataEngine.instance;
+    final engine = MarketDataEngine.instance;
     final angelErr = AngelSmartApiEngine.instance.lastError.trim();
     final ageSec = engine.lastSyncTimestampMs > 0 ? engine.dataDelaySec.round() : 0;
     if (engine.dataHealth == DataHealthStatus.live) {
@@ -628,7 +628,7 @@ class AppState extends ChangeNotifier {
 
   bool _syncSlices({bool forceSettings = false}) {
     if (_disposed) return false;
-    final engine = DhanDataEngine.instance;
+    final engine = MarketDataEngine.instance;
     bool anyChanged = false;
 
     // 1. Typed feed health chip (only notifies DataHealthChip when changed)
@@ -746,7 +746,7 @@ class AppState extends ChangeNotifier {
   Future<void> retryBrokerSessionNow() async {
     final ok = await AngelSmartApiEngine.instance.ensureSession(forceLogin: true);
     if (ok) {
-      await DhanDataEngine.instance.reconnectAngelWebSocketAfterRenewal();
+      await MarketDataEngine.instance.reconnectAngelWebSocketAfterRenewal();
     }
     _syncSlices(forceSettings: true);
   }
@@ -780,7 +780,7 @@ class AppState extends ChangeNotifier {
   void dispose() {
     _disposed = true;
     pauseRuntime();
-    DhanDataEngine.instance.onDataUpdated = null;
+    MarketDataEngine.instance.onDataUpdated = null;
     quotesVersion.dispose();
     chainVersion.dispose();
     signalsVersion.dispose();

@@ -8,7 +8,7 @@ import 'package:ai_options_pro/data/angel_ws_streamer.dart';
 import 'package:ai_options_pro/data/constituent_flow_engine.dart';
 import 'package:ai_options_pro/data/news_wire_engine.dart';
 import 'package:ai_options_pro/data/participant_oi_engine.dart';
-import 'package:ai_options_pro/data/scrip_master_engine.dart';
+import 'package:ai_options_pro/data/instrument_master_service.dart';
 import 'package:ai_options_pro/engine/backtest_engine.dart';
 import 'package:ai_options_pro/engine/execution_engine.dart';
 import 'package:ai_options_pro/engine/exit_manager.dart';
@@ -266,7 +266,7 @@ void main() {
 
   test('Phase2_IntelLayers: FUTIDX + NSE Participant OI + RSS News + Minor Pulse', () {
     // 1. FUTIDX resolution
-    final master = ScripMasterEngine.instance;
+    final master = InstrumentMasterService.instance;
     master.loadFromAngelJsonList([
       {
         'token': '99001',
@@ -433,7 +433,7 @@ void main() {
   });
 
   test('Core_Infra: Sensex BFO + NSE Constituents + WS v2 + Black-76 + QuantStats', () {
-    final master = ScripMasterEngine.instance;
+    final master = InstrumentMasterService.instance;
     final loaded = master.loadFromAngelJsonList([
       {
         'token': '88001',

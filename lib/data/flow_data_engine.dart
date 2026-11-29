@@ -4,7 +4,7 @@ import 'dart:math' as math;
 import 'package:http/http.dart' as http;
 import '../core/models.dart';
 import 'angel_smartapi_engine.dart';
-import 'dhan_data_engine.dart';
+import 'market_data_engine.dart';
 
 class SectorFlowSnapshot {
   final String name;
@@ -214,7 +214,7 @@ class FlowDataEngine {
   /// Computes real Option Capital Injection (CE vs PE turnover & 15m ΔOI capital injected)
   List<StrikeMoneyInjection> computeOptionCapitalInjection(
       UnderlyingIndex index) {
-    final rows = DhanDataEngine.instance.optionChainRows[index] ?? const [];
+    final rows = MarketDataEngine.instance.optionChainRows[index] ?? const [];
     final out = <StrikeMoneyInjection>[];
     for (final r in rows) {
       if (r.offset.abs() > 4) continue;
@@ -264,7 +264,7 @@ class FlowDataEngine {
     required UnderlyingIndex index,
     required List<OneMinEnrichedBar> recentBars,
   }) {
-    final engine = DhanDataEngine.instance;
+    final engine = MarketDataEngine.instance;
     final rows = engine.optionChainRows[index] ?? const [];
     final spot = engine.spotPrices[index] ?? 0.0;
     if (rows.isEmpty || spot <= 0) {

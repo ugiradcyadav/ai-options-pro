@@ -1,9 +1,9 @@
 import 'package:flutter/material.dart';
 import 'package:intl/intl.dart' hide TextDirection;
 import '../../core/models.dart';
-import '../../data/dhan_data_engine.dart';
+import '../../data/market_data_engine.dart';
 import '../../data/forever_db.dart';
-import '../../data/scrip_master_engine.dart';
+import '../../data/instrument_master_service.dart';
 import '../../engine/ai_recalibration_engine.dart';
 import '../../engine/backtest_engine.dart';
 import '../../engine/strategy_settings.dart';
@@ -53,7 +53,7 @@ class _SignalsScreenState extends State<SignalsScreen> {
   @override
   Widget build(BuildContext context) {
     final idx = widget.appState.selectedIndex;
-    final engine = DhanDataEngine.instance;
+    final engine = MarketDataEngine.instance;
     final ai = AiRecalibrationEngine.instance;
     final settings = StrategySettingsEngine.instance.current;
     final chain = engine.optionChainRows[idx] ?? const [];
@@ -308,8 +308,8 @@ class _SignalsScreenState extends State<SignalsScreen> {
   }
 
   Widget _buildInlineBacktestSubView(UnderlyingIndex idx) {
-    final lot = ScripMasterEngine.instance.getLotSizeForIndex(idx) ?? 0;
-    final cap = DhanDataEngine.instance.availableTradingCapital ?? 0.0;
+    final lot = InstrumentMasterService.instance.getLotSizeForIndex(idx) ?? 0;
+    final cap = MarketDataEngine.instance.availableTradingCapital ?? 0.0;
     final report = BacktestEngine.runRealisticBacktest(
       index: idx,
       bars: _recentBars,

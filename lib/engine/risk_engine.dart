@@ -1,17 +1,21 @@
 import 'dart:math' as math;
 import '../core/models.dart';
+import 'statutory_cost_service.dart';
 import 'strategy_settings.dart';
 
 /// WP-6: Dated Indian NFO Options Statutory Cost Schedule (Verify against broker contract note)
 class IndianOptionCostConfig {
-  static const String effectiveDate = '2026-04-01';
-  static const double brokeragePerOrderInr = 20.0;
-  static const double sttSellOptionRate = 0.0015; // 0.15% on sell option premium (effective 1 Apr 2026)
-  static const double nseExchangeTxnRate = 0.0003503; // 0.03503% on buy + sell premium turnover
-  static const double sebiTurnoverRate = 0.000001; // Rs 10 per crore
-  static const double stampDutyBuyRate = 0.00003; // 0.003% on buy turnover
-  static const double gstRate = 0.18; // 18% on (brokerage + exchange txn + SEBI)
-  static const double maxPermittedSpreadPct = 0.80; // Block illiquid spreads > 0.80%
+  static StatutoryCostSchedule get active => StatutoryCostService.instance.current;
+  static String get effectiveDate => active.effectiveDate;
+  static String get lastVerifiedDate => active.lastVerifiedDate;
+  static double get brokeragePerOrderInr => active.brokeragePerOrderInr;
+  static double get sttSellOptionRate => active.sttSellOptionRate;
+  static double get nseExchangeTxnRate => active.nseExchangeTxnRate;
+  static double get bseExchangeTxnRate => active.bseExchangeTxnRate;
+  static double get sebiTurnoverRate => active.sebiTurnoverRate;
+  static double get stampDutyBuyRate => active.stampDutyBuyRate;
+  static double get gstRate => active.gstRate;
+  static double get maxPermittedSpreadPct => active.maxPermittedSpreadPct;
 }
 
 class OrderCostBreakdown {
@@ -50,7 +54,8 @@ class RiskEngine {
     required int quantity,
     double spreadPct = 0.25,
     int barVolume = 1500,
-    double flatBrokeragePerOrder = IndianOptionCostConfig.brokeragePerOrderInr,
+    double? flatBrokeragePerOrder,
+    String exchangeSegment = 'NFO',
   }) {
     if (quantity <= 0 || entryPremium <= 0) {
       return const OrderCostBreakdown(
@@ -69,9 +74,13 @@ class RiskEngine {
     final sellTurnover = math.max(0.0, exitPremium) * quantity;
     final totalTurnover = buyTurnover + sellTurnover;
 
-    final brokerage = flatBrokeragePerOrder * 2.0;
+    final perOrderBrok = flatBrokeragePerOrder ?? IndianOptionCostConfig.brokeragePerOrderInr;
+    final brokerage = perOrderBrok * 2.0;
     final stt = sellTurnover * IndianOptionCostConfig.sttSellOptionRate;
-    final exchTxn = totalTurnover * IndianOptionCostConfig.nseExchangeTxnRate;
+    final exchRate = exchangeSegment.toUpperCase() == 'BFO'
+        ? IndianOptionCostConfig.bseExchangeTxnRate
+        : IndianOptionCostConfig.nseExchangeTxnRate;
+    final exchTxn = totalTurnover * exchRate;
     final sebiFee = totalTurnover * IndianOptionCostConfig.sebiTurnoverRate;
     final stampDuty = buyTurnover * IndianOptionCostConfig.stampDutyBuyRate;
     final gst = IndianOptionCostConfig.gstRate * (brokerage + exchTxn + sebiFee);

@@ -6,7 +6,7 @@ import '../../core/models.dart';
 import '../../core/ui_haptics.dart';
 import '../../data/angel_ws_streamer.dart';
 import '../../data/constituent_flow_engine.dart';
-import '../../data/dhan_data_engine.dart';
+import '../../data/market_data_engine.dart';
 import '../../data/flow_data_engine.dart';
 import '../../data/forever_db.dart';
 import '../../data/tv_screener_engine.dart';
@@ -116,7 +116,7 @@ class _PulseFlowScreenState extends State<PulseFlowScreen>
   @override
   Widget build(BuildContext context) {
     final idx = widget.appState.selectedIndex;
-    final engine = DhanDataEngine.instance;
+    final engine = MarketDataEngine.instance;
     final flow = FlowDataEngine.instance;
     final ws = AngelWsStreamer.instance;
     final constSnap = ConstituentFlowEngine.instance.getSnapshot(idx);

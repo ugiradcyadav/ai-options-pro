@@ -1,7 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:intl/intl.dart' hide TextDirection;
 import '../../core/models.dart';
-import '../../data/dhan_data_engine.dart';
+import '../../data/market_data_engine.dart';
 import '../../engine/exit_manager.dart';
 import '../../engine/ledger_reconciler.dart';
 import '../../engine/risk_engine.dart';
@@ -35,7 +35,7 @@ class _PositionsScreenState extends State<PositionsScreen> {
   }
 
   Map<String, double> _buildLiveLtpMap() {
-    final engine = DhanDataEngine.instance;
+    final engine = MarketDataEngine.instance;
     final map = <String, double>{};
     for (final idx in UnderlyingIndex.values) {
       for (final r in (engine.optionChainRows[idx] ?? const [])) {
@@ -52,7 +52,7 @@ class _PositionsScreenState extends State<PositionsScreen> {
 
   Future<void> _runLedgerAudit() async {
     setState(() => _auditing = true);
-    final engine = DhanDataEngine.instance;
+    final engine = MarketDataEngine.instance;
     final rep = await LedgerReconciler.reconcileFromDb(
       startingCapitalInr: engine.availableTradingCapital ?? 0.0,
       liveLtpBySecurityId: _buildLiveLtpMap(),
@@ -151,7 +151,7 @@ class _PositionsScreenState extends State<PositionsScreen> {
 
   @override
   Widget build(BuildContext context) {
-    final engine = DhanDataEngine.instance;
+    final engine = MarketDataEngine.instance;
     final isLive = engine.dataHealth == DataHealthStatus.live;
     final liveLtpMap = _buildLiveLtpMap();
     final openPos =
@@ -482,7 +482,7 @@ class _PositionsScreenState extends State<PositionsScreen> {
                   '₹${widget.appState.todayRealizedLossInr.toStringAsFixed(0)} / ₹${riskCfg.maxDailyLossInr.toStringAsFixed(0)}'),
               _kvRow('Open Position Risk',
                   '₹${widget.appState.openPositionsRiskInr.toStringAsFixed(0)}'),
-              _kvRow('Data Feed Health', DhanDataEngine.instance.dataHealth.label),
+              _kvRow('Data Feed Health', MarketDataEngine.instance.dataHealth.label),
             ],
           ),
         ),

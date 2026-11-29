@@ -10,7 +10,7 @@ import '../engine/microstructure_engine.dart';
 import 'angel_smartapi_engine.dart';
 import 'angel_ws_streamer.dart';
 import 'forever_db.dart';
-import 'scrip_master_engine.dart';
+import 'instrument_master_service.dart';
 
 abstract class MarketDataProvider {
   DataHealthStatus get dataHealth;
@@ -59,9 +59,9 @@ class _OptionTokenTarget {
   });
 }
 
-class DhanDataEngine implements MarketDataProvider {
-  static final DhanDataEngine instance = DhanDataEngine._();
-  DhanDataEngine._();
+class MarketDataEngine implements MarketDataProvider {
+  static final MarketDataEngine instance = MarketDataEngine._();
+  MarketDataEngine._();
 
   static const int staleQuoteThresholdMs = 5000;
   static const int disconnectThresholdMs = 10000;
@@ -156,10 +156,10 @@ class DhanDataEngine implements MarketDataProvider {
   }
 
   Future<void> _bootstrapMasterAndFeed() async {
-    final masterLoaded = await ScripMasterEngine.instance.loadOrRefreshMaster();
+    final masterLoaded = await InstrumentMasterService.instance.loadOrRefreshMaster();
     if (masterLoaded) {
       for (final idx in UnderlyingIndex.values) {
-        final exps = ScripMasterEngine.instance.getExpiriesForIndex(idx);
+        final exps = InstrumentMasterService.instance.getExpiriesForIndex(idx);
         availableExpiries[idx] = exps;
         if (exps.isNotEmpty && (selectedExpiry[idx] ?? '').isEmpty) {
           selectedExpiry[idx] = exps.first;
@@ -410,7 +410,7 @@ class DhanDataEngine implements MarketDataProvider {
         }
       }
       return false;
-    } catch (_err, _st) { AppErrorLogger.record('dhan_data_engine', _err, _st); 
+    } catch (_err, _st) { AppErrorLogger.record('market_data_engine', _err, _st); 
       return false;
     }
   }
@@ -426,7 +426,7 @@ class DhanDataEngine implements MarketDataProvider {
       return;
     }
 
-    final exps = ScripMasterEngine.instance.getExpiriesForIndex(index);
+    final exps = InstrumentMasterService.instance.getExpiriesForIndex(index);
     if (exps.isNotEmpty) {
       availableExpiries[index] = exps;
       if ((selectedExpiry[index] ?? '').isEmpty ||
@@ -646,7 +646,7 @@ class DhanDataEngine implements MarketDataProvider {
       _isFetchingTick = true;
       try {
         await fetchOptionChainSnapshot(activeStreamingIndex);
-      } catch (_err, _st) { AppErrorLogger.record('dhan_data_engine', _err, _st); }
+      } catch (_err, _st) { AppErrorLogger.record('market_data_engine', _err, _st); }
       finally {
         _isFetchingTick = false;
       }

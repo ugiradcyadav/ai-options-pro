@@ -10,7 +10,7 @@ import '../core/models.dart';
 import '../core/totp_auth.dart';
 import '../engine/math_greeks.dart';
 import 'forever_db.dart';
-import 'scrip_master_engine.dart';
+import 'instrument_master_service.dart';
 import 'strike_selector.dart';
 
 class AngelSmartApiEngine {
@@ -695,7 +695,7 @@ class AngelSmartApiEngine {
       if (!ok) return null;
     }
 
-    final master = ScripMasterEngine.instance;
+    final master = InstrumentMasterService.instance;
     if (!master.isLoaded) {
       final loaded = await master.loadOrRefreshMaster();
       if (!loaded) {

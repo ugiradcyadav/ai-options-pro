@@ -1,0 +1,14 @@
+{
+  "schemaVersion": 1,
+  "effectiveDate": "2026-04-01",
+  "lastVerifiedDate": "2026-11-29",
+  "sourceNote": "Indian NFO/BFO Index Options statutory charges (verify against Angel One contract note)",
+  "brokeragePerOrderInr": 20.0,
+  "sttSellOptionRate": 0.0015,
+  "nseExchangeTxnRate": 0.0003503,
+  "bseExchangeTxnRate": 0.000325,
+  "sebiTurnoverRate": 0.000001,
+  "stampDutyBuyRate": 0.00003,
+  "gstRate": 0.18,
+  "maxPermittedSpreadPct": 0.80
+}

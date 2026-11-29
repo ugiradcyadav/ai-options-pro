@@ -2,8 +2,9 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'core/ui_haptics.dart';
-import 'data/dhan_data_engine.dart';
+import 'data/market_data_engine.dart';
 import 'data/forever_db.dart';
+import 'engine/statutory_cost_service.dart';
 import 'engine/strategy_settings.dart';
 import 'state/app_state.dart';
 import 'ui/screens/app_lock_gate.dart';
@@ -32,6 +33,7 @@ Future<void> main() async {
 Future<void> _bootstrapOnDevice() async {
   try {
     await ForeverDatabase.instance.database;
+    await StatutoryCostService.instance.load();
     await StrategySettingsEngine.instance.load();
     await globalAppState.initialize();
   } catch (e) {
@@ -219,9 +221,9 @@ class _MainTerminalShellState extends State<MainTerminalShell>
     if (state == AppLifecycleState.paused ||
         state == AppLifecycleState.detached) {
       widget.appState.pauseRuntime();
-      DhanDataEngine.instance.pauseFeed();
+      MarketDataEngine.instance.pauseFeed();
     } else if (state == AppLifecycleState.resumed) {
-      DhanDataEngine.instance.resumeFeed();
+      MarketDataEngine.instance.resumeFeed();
       widget.appState.resumeRuntime();
     }
   }
@@ -230,7 +232,7 @@ class _MainTerminalShellState extends State<MainTerminalShell>
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
     widget.appState.pauseRuntime();
-    DhanDataEngine.instance.disposeEngine();
+    MarketDataEngine.instance.disposeEngine();
     super.dispose();
   }
 

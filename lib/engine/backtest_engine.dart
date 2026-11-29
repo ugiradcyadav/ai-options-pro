@@ -1,7 +1,7 @@
 import 'dart:math' as math;
 import '../core/models.dart';
 import '../data/forever_db.dart';
-import '../data/scrip_master_engine.dart';
+import '../data/instrument_master_service.dart';
 import 'mtf_strategy_engine.dart';
 import 'risk_engine.dart';
 import 'strategy_settings.dart';
@@ -119,7 +119,7 @@ class BacktestEngine {
       indexName: index.label,
       limit: 800,
     );
-    final lotSize = ScripMasterEngine.instance.getLotSizeForIndex(index) ?? 0;
+    final lotSize = InstrumentMasterService.instance.getLotSizeForIndex(index) ?? 0;
     return runRealisticBacktest(
       index: index,
       bars: optBars,

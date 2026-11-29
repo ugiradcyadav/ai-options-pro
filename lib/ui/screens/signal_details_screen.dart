@@ -1,6 +1,6 @@
 import 'package:flutter/material.dart';
 import '../../core/models.dart';
-import '../../data/dhan_data_engine.dart';
+import '../../data/market_data_engine.dart';
 import '../../data/forever_db.dart';
 import '../../engine/ai_recalibration_engine.dart';
 import '../../engine/execution_engine.dart';
@@ -59,7 +59,7 @@ class _SignalDetailsScreenState extends State<SignalDetailsScreen> {
   @override
   Widget build(BuildContext context) {
     final sig = widget.signal;
-    final engine = DhanDataEngine.instance;
+    final engine = MarketDataEngine.instance;
     final spot = engine.spotPrices[sig.index] ?? 0.0;
     final rows = engine.optionChainRows[sig.index] ?? const [];
     final ai = AiRecalibrationEngine.instance;

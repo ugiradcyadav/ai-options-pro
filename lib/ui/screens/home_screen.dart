@@ -4,7 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:intl/intl.dart' hide TextDirection;
 import '../../core/models.dart';
 import '../../core/ui_haptics.dart';
-import '../../data/dhan_data_engine.dart';
+import '../../data/market_data_engine.dart';
 import '../../data/forever_db.dart';
 import '../../data/strike_selector.dart';
 import '../../engine/execution_engine.dart';
@@ -69,7 +69,7 @@ class _HomeScreenState extends State<HomeScreen> {
   @override
   Widget build(BuildContext context) {
     final appState = widget.appState;
-    final engine = DhanDataEngine.instance;
+    final engine = MarketDataEngine.instance;
     final selectedIdx = appState.selectedIndex;
     final chain = engine.optionChainRows[selectedIdx] ?? const [];
     final spot = engine.spotPrices[selectedIdx] ?? 0.0;
@@ -690,7 +690,7 @@ class _HomeScreenState extends State<HomeScreen> {
   Widget _indexCard(
     UnderlyingIndex u,
     UnderlyingIndex selectedIdx,
-    DhanDataEngine engine,
+    MarketDataEngine engine,
     DataHealthStatus health,
   ) {
     final active = u == selectedIdx;

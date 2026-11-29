@@ -17,6 +17,7 @@ class ResolvedContract {
   final int strike;
   final OptionType optionType;
   final int lotSize;
+  final double tickSize;
   final String exchangeSegment; // 'NFO' or 'BFO'
 
   const ResolvedContract({
@@ -27,6 +28,7 @@ class ResolvedContract {
     required this.strike,
     required this.optionType,
     required this.lotSize,
+    this.tickSize = 0.05,
     required this.exchangeSegment,
   });
 
@@ -40,6 +42,7 @@ class ResolvedFutureContract {
   final UnderlyingIndex index;
   final String expiryIso;
   final int lotSize;
+  final double tickSize;
   final String exchangeSegment; // 'NFO' or 'BFO'
 
   const ResolvedFutureContract({
@@ -48,13 +51,14 @@ class ResolvedFutureContract {
     required this.index,
     required this.expiryIso,
     required this.lotSize,
+    this.tickSize = 0.05,
     required this.exchangeSegment,
   });
 }
 
-class ScripMasterEngine {
-  static final ScripMasterEngine instance = ScripMasterEngine._();
-  ScripMasterEngine._();
+class InstrumentMasterService {
+  static final InstrumentMasterService instance = InstrumentMasterService._();
+  InstrumentMasterService._();
 
   static const String angelMasterUrl =
       'https://margincalculator.angelbroking.com/OpenAPI_File/files/OpenAPIScripMaster.json';
@@ -69,6 +73,7 @@ class ScripMasterEngine {
     for (final u in UnderlyingIndex.values) u: <String>[],
   };
   final Map<UnderlyingIndex, int> _lotSizeByIndex = {};
+  final Map<UnderlyingIndex, double> _tickSizeByIndex = {};
 
   bool isLoaded = false;
   bool _loadingInFlight = false;
@@ -163,7 +168,7 @@ class ScripMasterEngine {
       if (files.isEmpty) return null;
       files.sort((a, b) => b.lastModifiedSync().compareTo(a.lastModifiedSync()));
       return files.first;
-    } catch (_err, _st) { AppErrorLogger.record('scrip_master_engine', _err, _st); 
+    } catch (_err, _st) { AppErrorLogger.record('instrument_master_service', _err, _st); 
       return null;
     }
   }
@@ -253,6 +258,7 @@ class ScripMasterEngine {
       _futuresByIndex[idx] = [];
     }
     _lotSizeByIndex.clear();
+    _tickSizeByIndex.clear();
 
     final nowIst = (referenceNowUtc ?? DateTime.now().toUtc())
         .add(const Duration(hours: 5, minutes: 30));
@@ -287,6 +293,7 @@ class ScripMasterEngine {
 
       final expIso = parseAngelExpiryToIso((raw['expiry'] ?? '').toString());
       final lotSize = int.tryParse((raw['lotsize'] ?? '0').toString()) ?? 0;
+      final tickSize = parseAngelTickSize(raw['tick_size']);
       if (token.isEmpty || expIso == null || lotSize <= 0) continue;
       if (expIso.compareTo(todayIso) < 0) continue;
 
@@ -297,6 +304,7 @@ class ScripMasterEngine {
           index: idx,
           expiryIso: expIso,
           lotSize: lotSize,
+          tickSize: tickSize,
           exchangeSegment: exch,
         ));
         continue;
@@ -327,11 +335,13 @@ class ScripMasterEngine {
         strike: strike,
         optionType: optType,
         lotSize: lotSize,
+          tickSize: tickSize,
         exchangeSegment: exch,
       );
       _contractsByKey[contract.contractKey] = contract;
       expirySets[idx]!.add(expIso);
       _lotSizeByIndex[idx] = lotSize;
+      _tickSizeByIndex[idx] = tickSize;
       loaded++;
     }
 
@@ -351,6 +361,57 @@ class ScripMasterEngine {
   }
 
   int? getLotSizeForIndex(UnderlyingIndex index) => _lotSizeByIndex[index];
+
+  static double parseAngelTickSize(dynamic rawTick) {
+    final v = double.tryParse((rawTick ?? '').toString().trim()) ?? 0.0;
+    if (v <= 0) return 0.05;
+    // Angel OpenAPIScripMaster stores tick_size in paise (e.g. 5.000000 => Rs 0.05)
+    return v >= 1.0 ? (v / 100.0) : v;
+  }
+
+  double getTickSizeForIndex(UnderlyingIndex index) => _tickSizeByIndex[index] ?? 0.05;
+
+  List<int> getAvailableStrikesForExpiry(UnderlyingIndex index, String expiryIso) {
+    final strikes = <int>{};
+    for (final c in _contractsByKey.values) {
+      if (c.index == index && c.expiryIso == expiryIso) {
+        strikes.add(c.strike);
+      }
+    }
+    final list = strikes.toList()..sort();
+    return list;
+  }
+
+  /// T9/T10: Resolve ATM +/- halfWindowStrikes CE+PE contracts strictly from Angel master calendar
+  List<ResolvedContract> getWindowContracts({
+    required UnderlyingIndex index,
+    required String expiryIso,
+    required double spot,
+    int halfWindowStrikes = 8,
+  }) {
+    final strikes = getAvailableStrikesForExpiry(index, expiryIso);
+    if (strikes.isEmpty || spot <= 0) return const [];
+    int bestIdx = 0;
+    double bestDist = (strikes.first - spot).abs();
+    for (int i = 1; i < strikes.length; i++) {
+      final d = (strikes[i] - spot).abs();
+      if (d < bestDist) {
+        bestDist = d;
+        bestIdx = i;
+      }
+    }
+    final start = (bestIdx - halfWindowStrikes).clamp(0, strikes.length - 1);
+    final end = (bestIdx + halfWindowStrikes).clamp(0, strikes.length - 1);
+    final out = <ResolvedContract>[];
+    for (int i = start; i <= end; i++) {
+      final st = strikes[i];
+      final ce = resolveOptionContract(index: index, expiryIso: expiryIso, strike: st, optionType: OptionType.ce);
+      final pe = resolveOptionContract(index: index, expiryIso: expiryIso, strike: st, optionType: OptionType.pe);
+      if (ce != null) out.add(ce);
+      if (pe != null) out.add(pe);
+    }
+    return out;
+  }
 
   ResolvedContract? resolveOptionContract({
     required UnderlyingIndex index,

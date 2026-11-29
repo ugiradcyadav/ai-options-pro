@@ -1,6 +1,6 @@
 import '../core/models.dart';
 import 'angel_smartapi_engine.dart';
-import 'scrip_master_engine.dart';
+import 'instrument_master_service.dart';
 
 class ConstituentFlowItem {
   final String symbol;
@@ -122,7 +122,7 @@ class ConstituentFlowEngine {
     final angel = AngelSmartApiEngine.instance;
     if (!angel.isConfigured || angel.jwtToken.isEmpty) return prev;
 
-    final master = ScripMasterEngine.instance;
+    final master = InstrumentMasterService.instance;
     if (!master.isLoaded) return prev;
 
     _inFlight[index] = true;
