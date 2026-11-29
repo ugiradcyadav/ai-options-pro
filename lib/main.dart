@@ -50,7 +50,7 @@ class AiOptionsProApp extends StatelessWidget {
       builder: (context, child) {
         return Column(
           children: [
-            const PaperOnlyGlobalBanner(),
+            PaperOnlyGlobalBanner(feedDeadListenable: globalAppState.feedDeadAlertNotifier, onRetryFeed: () => unawaited(globalAppState.retryBrokerSessionNow())),
             Expanded(
               child: MediaQuery.removePadding(
                 context: context,

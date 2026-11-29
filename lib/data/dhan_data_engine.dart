@@ -68,6 +68,8 @@ class DhanDataEngine implements MarketDataProvider {
   // REST reconciliation timer (WS drives real-time sub-second ticks; REST refreshes Greeks/OI every 6s)
   static const Duration highFreqRefreshInterval = Duration(seconds: 2);
 
+  /// T5: Legacy Dhan broker parked behind default-off switch (single Angel SmartAPI lifecycle)
+  static bool enableLegacyDhan = false;
   DhanCredentials? _credentials;
   Timer? _pollTimer;
   Timer? _uiNotifyTimer;
@@ -142,7 +144,11 @@ class DhanDataEngine implements MarketDataProvider {
   @override
   Future<bool> initializeAndStart() async {
     await AngelSmartApiEngine.instance.loadSavedConfig();
-    _credentials = await TotpAuthManager.ensureValidSession();
+    if (enableLegacyDhan) {
+      _credentials = await TotpAuthManager.ensureValidSession();
+    } else {
+      _credentials = null;
+    }
 
     unawaited(_bootstrapMasterAndFeed());
     _startHighFrequencyStreamer();
@@ -161,6 +167,9 @@ class DhanDataEngine implements MarketDataProvider {
       }
     }
 
+    AngelSmartApiEngine.instance.onSessionRenewed = () {
+      unawaited(reconnectAngelWebSocketAfterRenewal());
+    };
     if (AngelSmartApiEngine.instance.isConfigured) {
       final ok = await AngelSmartApiEngine.instance.ensureSession();
       if (ok) {
@@ -183,7 +192,7 @@ class DhanDataEngine implements MarketDataProvider {
       return;
     }
 
-    if (_credentials != null && _credentials!.isConfigured) {
+    if (enableLegacyDhan && _credentials != null && _credentials!.isConfigured) {
       final ok = await fetchFundLimits();
       if (ok) {
         activeDataSource = 'DHAN_API';
@@ -196,8 +205,15 @@ class DhanDataEngine implements MarketDataProvider {
 
     isConnected = false;
     activeDataSource = 'NONE';
-    connectionStatusText = 'NO DATA - Connect Angel One or Dhan API';
+    connectionStatusText = 'NO DATA - Connect Angel One SmartAPI';
     onDataUpdated?.call();
+  }
+
+  Future<void> reconnectAngelWebSocketAfterRenewal() async {
+    if (_isPaused) return;
+    await AngelWsStreamer.instance.disconnect();
+    await _connectAngelWebSocket();
+    await fetchOptionChainSnapshot(activeStreamingIndex);
   }
 
   Future<void> _connectAngelWebSocket() async {
@@ -608,6 +624,9 @@ class DhanDataEngine implements MarketDataProvider {
   void resumeFeed() {
     if (!_isPaused) return;
     _isPaused = false;
+    AngelSmartApiEngine.instance.onSessionRenewed = () {
+      unawaited(reconnectAngelWebSocketAfterRenewal());
+    };
     if (AngelSmartApiEngine.instance.isConfigured) {
       unawaited(_connectAngelWebSocket());
       _startHighFrequencyStreamer();

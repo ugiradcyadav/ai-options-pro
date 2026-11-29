@@ -3,7 +3,6 @@ import 'dart:convert';
 import 'dart:typed_data';
 import 'package:crypto/crypto.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
-import 'package:http/http.dart' as http;
 import 'http_safe_client.dart';
 import 'models.dart';
 
@@ -21,6 +20,24 @@ class TotpAuthManager {
 
   static String lastAuthError = '';
 
+  static int _extractRealJwtExpiryMs(String token) {
+    final clean = token.trim();
+    if (clean.isEmpty) return 0;
+    final parts = clean.split('.');
+    if (parts.length != 3) return 0;
+    try {
+      final norm = base64Url.normalize(parts[1]);
+      final payload = utf8.decode(base64Url.decode(norm));
+      final map = jsonDecode(payload);
+      if (map is Map && map['exp'] is num) {
+        return (map['exp'] as num).toInt() * 1000;
+      }
+    } catch (_err, _st) {
+      AppErrorLogger.record('totp_auth', _err, _st);
+    }
+    return 0;
+  }
+
   static Future<void> saveCredentials({
     required String clientId,
     required String accessToken,
@@ -33,7 +50,6 @@ class TotpAuthManager {
     await _secureStorage.write(
         key: _kOptInTotp, value: optInStoreTotp ? 'true' : 'false');
 
-    // WP-1: Never store PIN and TOTP seed together. Only store TOTP seed on explicit user opt-in.
     if (optInStoreTotp && totpSecret.trim().isNotEmpty) {
       final cleanSeed =
           totpSecret.trim().toUpperCase().replaceAll(RegExp(r'[^A-Z2-7]'), '');
@@ -48,11 +64,10 @@ class TotpAuthManager {
       }
     }
 
-    final expiryMs = DateTime.now()
-        .add(const Duration(hours: 20))
-        .millisecondsSinceEpoch;
+    // T5: Never fabricate a 20-hour expiry; store only real decoded JWT expiry (or 0 if opaque)
+    final realExpiryMs = _extractRealJwtExpiryMs(accessToken);
     await _secureStorage.write(
-        key: _kTokenExpiryMs, value: expiryMs.toString());
+        key: _kTokenExpiryMs, value: realExpiryMs.toString());
   }
 
   static Future<void> clearAllCredentials() async {
@@ -82,7 +97,12 @@ class TotpAuthManager {
   static Future<DhanCredentials?> ensureValidSession() async {
     final creds = await loadCredentials();
     if (!creds.isConfigured) {
-      lastAuthError = 'Broker credentials not configured.';
+      lastAuthError = 'Legacy Dhan credentials not configured.';
+      return null;
+    }
+    if (creds.tokenExpiryMs > 0 &&
+        DateTime.now().millisecondsSinceEpoch >= creds.tokenExpiryMs) {
+      lastAuthError = 'Legacy Dhan token expired.';
       return null;
     }
     return creds;
@@ -94,24 +114,22 @@ class TotpAuthManager {
       return false;
     }
     try {
-      final resp = await SafeBrokerHttp
-          .get(
-            Uri.parse('https://api.dhan.co/v2/fundlimit'),
-            headers: {
-              'Accept': 'application/json',
-              'access-token': creds.accessToken,
-              'client-id': creds.clientId,
-            },
-          )
-          .timeout(const Duration(seconds: 6));
+      final resp = await SafeBrokerHttp.get(
+        Uri.parse('https://api.dhan.co/v2/fundlimit'),
+        headers: {
+          'Accept': 'application/json',
+          'access-token': creds.accessToken,
+          'client-id': creds.clientId,
+        },
+      ).timeout(const Duration(seconds: 6));
       if (resp.statusCode == 200) {
         lastAuthError = '';
         return true;
       }
-      // WP-1: Never expose resp.body in logs or UI
       lastAuthError = 'Authentication failed (HTTP ${resp.statusCode}).';
       return false;
-    } catch (_err, _st) { AppErrorLogger.record('totp_auth', _err, _st); 
+    } catch (_err, _st) {
+      AppErrorLogger.record('totp_auth', _err, _st);
       lastAuthError = 'Network error while verifying broker session.';
       return false;
     }

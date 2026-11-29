@@ -47,6 +47,8 @@ class AppState extends ChangeNotifier {
   final ValueNotifier<int> intelVersion = ValueNotifier<int>(0);
   final ValueNotifier<TypedFeedHealthState> feedHealthNotifier =
       ValueNotifier<TypedFeedHealthState>(TypedFeedHealthState.initial);
+  final ValueNotifier<String> feedDeadAlertNotifier = ValueNotifier<String>('');
+  String _lastLoggedFeedDeadReason = '';
 
   String _lastQuotesFp = '';
   String _lastChainFp = '';
@@ -211,6 +213,10 @@ class AppState extends ChangeNotifier {
     final hasOpenPos = openPositions.any((p) => p.isOpen);
     final engineLive =
         DhanDataEngine.instance.dataHealth != DataHealthStatus.disconnected;
+    if (AngelSmartApiEngine.instance.isConfigured &&
+        AngelSmartApiEngine.instance.needsProactiveRenewal()) {
+      unawaited(AngelSmartApiEngine.instance.checkAndRenewSessionIfNeeded());
+    }
     if (changed || hasOpenPos || (engineLive && nowMs - _lastSignalEvalMs >= 5000)) {
       _lastSignalEvalMs = nowMs;
       unawaited(_runExitManagerAndSignalEval());
@@ -631,6 +637,23 @@ class AppState extends ChangeNotifier {
       feedHealthNotifier.value = nextHealth;
     }
 
+    final angel = AngelSmartApiEngine.instance;
+    final deadMsg = angel.feedDeadAlertActive
+        ? (angel.feedDeadReason.isNotEmpty
+            ? angel.feedDeadReason
+            : 'FEED DEAD: Angel SmartAPI renewal failed')
+        : '';
+    if (feedDeadAlertNotifier.value != deadMsg) {
+      feedDeadAlertNotifier.value = deadMsg;
+      if (deadMsg.isNotEmpty && deadMsg != _lastLoggedFeedDeadReason) {
+        _lastLoggedFeedDeadReason = deadMsg;
+        unawaited(ForeverDatabase.instance.logAuditEvent(
+          category: 'FEED_DEAD',
+          message: deadMsg,
+        ));
+      }
+    }
+
     // 2. Quotes slice
     final qBuf = StringBuffer()
       ..write(selectedIndex.index)
@@ -720,6 +743,14 @@ class AppState extends ChangeNotifier {
     super.notifyListeners();
   }
 
+  Future<void> retryBrokerSessionNow() async {
+    final ok = await AngelSmartApiEngine.instance.ensureSession(forceLogin: true);
+    if (ok) {
+      await DhanDataEngine.instance.reconnectAngelWebSocketAfterRenewal();
+    }
+    _syncSlices(forceSettings: true);
+  }
+
   void pauseRuntime() {
     _runtimePaused = true;
     _supervisorTimer?.cancel();
@@ -729,6 +760,9 @@ class AppState extends ChangeNotifier {
   }
 
   void resumeRuntime() {
+    if (AngelSmartApiEngine.instance.isConfigured) {
+      unawaited(AngelSmartApiEngine.instance.checkAndRenewSessionIfNeeded());
+    }
     if (_disposed) return;
     _runtimePaused = false;
     _supervisorTimer?.cancel();
@@ -754,6 +788,7 @@ class AppState extends ChangeNotifier {
     settingsVersion.dispose();
     intelVersion.dispose();
     feedHealthNotifier.dispose();
+    feedDeadAlertNotifier.dispose();
     super.dispose();
   }
 }

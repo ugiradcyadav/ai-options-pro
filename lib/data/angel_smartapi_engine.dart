@@ -31,6 +31,8 @@ class AngelSmartApiEngine {
   static const _kAngelPin = 'sec_angel_pin';
   static const _kAngelTotpKey = 'sec_angel_totp_key';
   static const _kAngelJwtToken = 'sec_angel_jwt_token';
+  static const _kAngelRefreshToken = 'sec_angel_refresh_token';
+  static const _kAngelSessionIstDate = 'sec_angel_session_ist_date';
   static const _kAngelFeedToken = 'sec_angel_feed_token';
 
   String apiKey = '';
@@ -40,6 +42,13 @@ class AngelSmartApiEngine {
   bool optInTotpSaved = false;
   String jwtToken = '';
   String feedToken = '';
+  String refreshToken = '';
+  String _lastSessionIstDate = '';
+  bool feedDeadAlertActive = false;
+  String feedDeadReason = '';
+  int _lastAutoRenewAttemptMs = 0;
+  bool _isRenewingSession = false;
+  void Function()? onSessionRenewed;
   String lastError = '';
 
   String _resolvedLocalIp = '';
@@ -139,6 +148,8 @@ class AngelSmartApiEngine {
     optInTotpSaved =
         _totpKey.isNotEmpty || (prefs.getBool(_kSpOptInTotp) ?? false);
     jwtToken = await _safeSecureRead(_kAngelJwtToken);
+    refreshToken = await _safeSecureRead(_kAngelRefreshToken);
+    _lastSessionIstDate = await _safeSecureRead(_kAngelSessionIstDate);
     feedToken = await _safeSecureRead(_kAngelFeedToken);
   }
 
@@ -299,6 +310,93 @@ class AngelSmartApiEngine {
     );
   }
 
+  static String istDateKey([DateTime? nowUtc]) {
+    final ist = (nowUtc ?? DateTime.now().toUtc())
+        .add(const Duration(hours: 5, minutes: 30));
+    final mm = ist.month.toString().padLeft(2, '0');
+    final dd = ist.day.toString().padLeft(2, '0');
+    return '${ist.year}-$mm-$dd';
+  }
+
+  DateTime? get jwtExpiryUtc => parseJwtExpiryUtc(jwtToken);
+
+  bool needsProactiveRenewal({DateTime? nowUtc}) {
+    if (jwtToken.isEmpty) return true;
+    final now = nowUtc ?? DateTime.now().toUtc();
+    final exp = parseJwtExpiryUtc(jwtToken);
+    if (exp != null &&
+        !now.isBefore(exp.subtract(const Duration(minutes: 15)))) {
+      return true;
+    }
+    // Angel sessions end daily: force fresh morning session from 08:30 IST (before 09:15)
+    final ist = now.add(const Duration(hours: 5, minutes: 30));
+    final mins = ist.hour * 60 + ist.minute;
+    final todayKey = istDateKey(now);
+    if (mins >= (8 * 60 + 30) && _lastSessionIstDate != todayKey) {
+      return true;
+    }
+    return false;
+  }
+
+  Future<bool> refreshSessionWithRefreshToken() async {
+    if (apiKey.isEmpty || refreshToken.isEmpty) return false;
+    try {
+      final resp = await SafeBrokerHttp.post(
+        Uri.parse('https://apiconnect.angelone.in/rest/auth/angelbroking/jwt/v1/generateTokens'),
+        headers: _buildHeaders(includeAuth: true),
+        body: jsonEncode({'refreshToken': refreshToken}),
+        timeout: const Duration(seconds: 10),
+      );
+      if (resp.statusCode == 200) {
+        final body = jsonDecode(resp.body);
+        if (body is Map && body['status'] == true && body['data'] != null) {
+          final data = body['data'];
+          final nextJwt = (data['jwtToken'] ?? '').toString();
+          if (nextJwt.isNotEmpty) {
+            jwtToken = nextJwt;
+            final nextRefresh = (data['refreshToken'] ?? '').toString();
+            if (nextRefresh.isNotEmpty) refreshToken = nextRefresh;
+            final nextFeed = (data['feedToken'] ?? '').toString();
+            if (nextFeed.isNotEmpty) feedToken = nextFeed;
+            _lastSessionIstDate = istDateKey();
+            await _safeSecureWrite(_kAngelJwtToken, jwtToken);
+            await _safeSecureWrite(_kAngelRefreshToken, refreshToken);
+            await _safeSecureWrite(_kAngelFeedToken, feedToken);
+            await _safeSecureWrite(_kAngelSessionIstDate, _lastSessionIstDate);
+            lastError = '';
+            feedDeadAlertActive = false;
+            feedDeadReason = '';
+            return true;
+          }
+        }
+      }
+      lastError = _extractSafeBrokerError(resp);
+      return false;
+    } catch (_err, _st) {
+      AppErrorLogger.record('angel_token_refresh', _err, _st);
+      return false;
+    }
+  }
+
+  Future<bool> checkAndRenewSessionIfNeeded() async {
+    if (!isConfigured || _isRenewingSession) return false;
+    if (!needsProactiveRenewal()) return false;
+    final nowMs = DateTime.now().millisecondsSinceEpoch;
+    if (nowMs - _lastAutoRenewAttemptMs < 60000) return false;
+    _lastAutoRenewAttemptMs = nowMs;
+    _isRenewingSession = true;
+    try {
+      final prevJwt = jwtToken;
+      final ok = await ensureSession(forceLogin: false);
+      if (ok && jwtToken.isNotEmpty && jwtToken != prevJwt) {
+        onSessionRenewed?.call();
+      }
+      return ok;
+    } finally {
+      _isRenewingSession = false;
+    }
+  }
+
   Future<bool> ensureSession({
     bool forceLogin = false,
     String ephemeralPin = '',
@@ -307,10 +405,21 @@ class AngelSmartApiEngine {
     await loadSavedConfig();
     await _ensureRealNetworkInfo();
 
-    if (!forceLogin && jwtToken.isNotEmpty && isJwtValid(jwtToken)) {
+    final validNow = jwtToken.isNotEmpty && isJwtValid(jwtToken);
+    if (!forceLogin && validNow && !needsProactiveRenewal()) {
+      feedDeadAlertActive = false;
+      feedDeadReason = '';
       return true;
     }
 
+    // Step 1: Try refreshToken renewal before falling back to full TOTP login
+    final explicitManualOtp = ephemeralOtp.isNotEmpty;
+    if (!explicitManualOtp && refreshToken.isNotEmpty) {
+      final refreshed = await refreshSessionWithRefreshToken();
+      if (refreshed) return true;
+    }
+
+    // Step 2: Full TOTP + PIN login fallback
     final usePin = ephemeralPin.isNotEmpty ? ephemeralPin : _pin;
     final useOtp = ephemeralOtp.isNotEmpty
         ? ephemeralOtp
@@ -322,15 +431,22 @@ class AngelSmartApiEngine {
         clientCode.isEmpty ||
         usePin.isEmpty ||
         useOtp.isEmpty) {
-      lastError =
-          '[Sadhu AI] Session expired — enter 6-digit OTP (or enable Auto-TOTP secret).';
+      if (!forceLogin && validNow) {
+        // Current JWT is still valid today; avoid breaking an active manual-OTP session
+        _lastSessionIstDate = istDateKey();
+        await _safeSecureWrite(_kAngelSessionIstDate, _lastSessionIstDate);
+        return true;
+      }
+      lastError = 'FEED DEAD: Session expired — configure PIN + Auto-TOTP or re-login.';
+      feedDeadAlertActive = true;
+      feedDeadReason = lastError;
+      AppErrorLogger.record('angel_auth_renewal', lastError);
       return false;
     }
 
     try {
       final resp = await SafeBrokerHttp.post(
-        Uri.parse(
-            'https://apiconnect.angelone.in/rest/auth/angelbroking/user/v1/loginByPassword'),
+        Uri.parse('https://apiconnect.angelone.in/rest/auth/angelbroking/user/v1/loginByPassword'),
         headers: _buildHeaders(includeAuth: false),
         body: jsonEncode({
           'clientcode': clientCode,
@@ -344,20 +460,31 @@ class AngelSmartApiEngine {
       if (resp.statusCode == 200) {
         final body = jsonDecode(resp.body);
         if (body is Map && body['status'] == true && body['data'] != null) {
-          jwtToken = (body['data']['jwtToken'] ?? '').toString();
-          feedToken = (body['data']['feedToken'] ?? '').toString();
+          final data = body['data'];
+          jwtToken = (data['jwtToken'] ?? '').toString();
+          refreshToken = (data['refreshToken'] ?? '').toString();
+          feedToken = (data['feedToken'] ?? '').toString();
+          _lastSessionIstDate = istDateKey();
           await _safeSecureWrite(_kAngelJwtToken, jwtToken);
+          await _safeSecureWrite(_kAngelRefreshToken, refreshToken);
           await _safeSecureWrite(_kAngelFeedToken, feedToken);
+          await _safeSecureWrite(_kAngelSessionIstDate, _lastSessionIstDate);
           lastError = '';
+          feedDeadAlertActive = false;
+          feedDeadReason = '';
           return true;
         }
-        lastError = _extractSafeBrokerError(resp);
-        return false;
       }
       lastError = _extractSafeBrokerError(resp);
+      feedDeadAlertActive = true;
+      feedDeadReason = lastError;
+      AppErrorLogger.record('angel_auth_renewal', lastError);
       return false;
-    } catch (_err, _st) { AppErrorLogger.record('angel_smartapi_engine', _err, _st); 
-      lastError = '[Sadhu AI] Network timeout connecting to Angel One.';
+    } catch (_err, _st) {
+      AppErrorLogger.record('angel_smartapi_engine', _err, _st);
+      lastError = 'FEED DEAD: Network timeout renewing Angel One session.';
+      feedDeadAlertActive = true;
+      feedDeadReason = lastError;
       return false;
     }
   }
