@@ -4,11 +4,13 @@ import 'package:path/path.dart';
 import 'package:sqflite/sqflite.dart';
 import '../core/models.dart';
 
+typedef DbRow = Map<String, dynamic>;
+
 class ForeverDatabase {
   static final ForeverDatabase instance = ForeverDatabase._();
   ForeverDatabase._();
 
-  static const int _dbVersion = 4;
+  static const int _dbVersion = 5;
   static const String _dbFileName = 'ai_options_pro_forever.db';
   Database? _db;
 
@@ -28,12 +30,17 @@ class ForeverDatabase {
   Future<void> _onCreate(Database db, int version) async {
     await _createCoreTables(db);
     await _createRecordedChainTable(db);
+    await _createOptionCandleDeltasTable(db);
   }
 
   Future<void> _onUpgrade(
       Database db, int oldVersion, int newVersion) async {
+    if (oldVersion < 5) {
+      await _createOptionCandleDeltasTable(db);
+    }
     if (oldVersion < 4) {
       await _createRecordedChainTable(db);
+    await _createOptionCandleDeltasTable(db);
     }
     if (oldVersion < 3) {
       // WP-2 Migration v3: Drop and recreate synthetic bar/signal/strategy tables empty
@@ -595,6 +602,110 @@ class ForeverDatabase {
         where: 'index_name = ? AND ist_date = ?',
         whereArgs: [indexName, istDate],
         orderBy: 'timestamp_ms ASC, expiry ASC, strike ASC',
+      );
+    } catch (_err, _st) {
+      AppErrorLogger.record('forever_db', _err, _st);
+      return const [];
+    }
+  }
+
+  Future<void> _createOptionCandleDeltasTable(Database db) async {
+    await db.execute('''
+      CREATE TABLE IF NOT EXISTS option_candle_deltas (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        minute_bucket_ms INTEGER NOT NULL,
+        ist_date TEXT NOT NULL,
+        index_name TEXT NOT NULL,
+        expiry TEXT NOT NULL,
+        strike INTEGER NOT NULL,
+        option_type TEXT NOT NULL,
+        contract_id TEXT NOT NULL,
+        lot_size INTEGER NOT NULL,
+        open_prem REAL NOT NULL,
+        high_prem REAL NOT NULL,
+        low_prem REAL NOT NULL,
+        close_prem REAL NOT NULL,
+        premium_delta REAL NOT NULL,
+        premium_delta_pct REAL NOT NULL,
+        greek_delta REAL,
+        gamma REAL,
+        theta REAL,
+        vega REAL,
+        iv REAL,
+        oi_lots INTEGER NOT NULL,
+        oi_delta INTEGER NOT NULL,
+        volume INTEGER NOT NULL,
+        volume_delta INTEGER NOT NULL,
+        bid_ask_imbalance REAL,
+        spot_close REAL NOT NULL,
+        futures_close REAL,
+        source TEXT NOT NULL,
+        UNIQUE(minute_bucket_ms, index_name, expiry, strike, option_type)
+      )
+    ''');
+    await db.execute(
+      'CREATE INDEX IF NOT EXISTS idx_opt_candle_delta_lookup ON option_candle_deltas(ist_date, index_name, expiry, strike, minute_bucket_ms)',
+    );
+  }
+
+  Future<int> insertOptionCandleDeltas(List<DbRow> rows) async {
+    if (rows.isEmpty) return 0;
+    try {
+      final db = await database;
+      final batch = db.batch();
+      for (final row in rows) {
+        batch.insert(
+          'option_candle_deltas',
+          row,
+          conflictAlgorithm: ConflictAlgorithm.replace,
+        );
+      }
+      await batch.commit(noResult: true);
+      return rows.length;
+    } catch (_err, _st) {
+      AppErrorLogger.record('forever_db', _err, _st);
+      return 0;
+    }
+  }
+
+  Future<int> getOptionCandleDeltaCount({String? indexName}) async {
+    try {
+      final db = await database;
+      final res = indexName == null
+          ? await db.rawQuery('SELECT COUNT(*) AS cnt FROM option_candle_deltas')
+          : await db.rawQuery('SELECT COUNT(*) AS cnt FROM option_candle_deltas WHERE index_name = ?', [indexName]);
+      if (res.isEmpty) return 0;
+      return (res.first['cnt'] as num?)?.toInt() ?? 0;
+    } catch (_err, _st) {
+      AppErrorLogger.record('forever_db', _err, _st);
+      return 0;
+    }
+  }
+
+  Future<List<DbRow>> loadOptionCandleDeltas({
+    required String indexName,
+    String? istDate,
+    String? expiry,
+    int limit = 2000,
+  }) async {
+    try {
+      final db = await database;
+      final whereParts = <String>['index_name = ?'];
+      final args = <Object?>[indexName];
+      if (istDate != null && istDate.isNotEmpty) {
+        whereParts.add('ist_date = ?');
+        args.add(istDate);
+      }
+      if (expiry != null && expiry.isNotEmpty) {
+        whereParts.add('expiry = ?');
+        args.add(expiry);
+      }
+      return await db.query(
+        'option_candle_deltas',
+        where: whereParts.join(' AND '),
+        whereArgs: args,
+        orderBy: 'minute_bucket_ms DESC, strike ASC',
+        limit: limit,
       );
     } catch (_err, _st) {
       AppErrorLogger.record('forever_db', _err, _st);
