@@ -690,7 +690,7 @@ class AppState extends ChangeNotifier {
       peSum += r.peLtp;
       oiSum += r.ceOi + r.peOi + r.ceBidQty + r.peAskQty;
     }
-    final cFp = '${selectedIndex.index}|${engine.selectedExpiry[selectedIndex] ?? }|${rows.length}|${ceSum.toStringAsFixed(2)}|${peSum.toStringAsFixed(2)}|$oiSum';
+    final cFp = '${selectedIndex.index}|${engine.selectedExpiry[selectedIndex] ?? ""}|${rows.length}|${ceSum.toStringAsFixed(2)}|${peSum.toStringAsFixed(2)}|$oiSum';
     final cChanged = cFp != _lastChainFp;
     if (cChanged) {
       _lastChainFp = cFp;
@@ -701,7 +701,7 @@ class AppState extends ChangeNotifier {
     // 4. Signals & Regime slice
     final sig = currentSignal;
     final reg = activeRegime;
-    final sFp = '${selectedIndex.index}|${sig?.action.index ?? -1}|${sig?.strike ?? 0}|${(sig?.entryPremium ?? 0).toStringAsFixed(2)}|${(sig?.confidencePct ?? 0).toStringAsFixed(1)}|${sig?.riskNote ?? }|${reg.regimeLabel}|${reg.bullProb.toStringAsFixed(2)}|${reg.bearProb.toStringAsFixed(2)}';
+    final sFp = '${selectedIndex.index}|${sig?.action.index ?? -1}|${sig?.strike ?? 0}|${(sig?.entryPremium ?? 0).toStringAsFixed(2)}|${(sig?.confidencePct ?? 0).toStringAsFixed(1)}|${sig?.riskNote ?? ""}|${reg.regimeLabel}|${reg.bullProb.toStringAsFixed(2)}|${reg.bearProb.toStringAsFixed(2)}';
     if (sFp != _lastSignalsFp) {
       _lastSignalsFp = sFp;
       signalsVersion.value++;
@@ -718,7 +718,7 @@ class AppState extends ChangeNotifier {
     }
 
     // 6. Intelligence layers slice (Macro, FII/DII, News, Minor Pulse)
-    final iFp = '${macroSnapshot.fetchedAtMs}|${participantOi.tradingDateLabel}|${newsLastFetchedMs}|${newsItems.length}|${activeFuturesBasis?.futuresLtp.toStringAsFixed(1) ?? }|${activeStraddleGamma?.atmStraddlePrice.toStringAsFixed(1) ?? }|${activeOrbLevels.stateLabel}';
+    final iFp = '${macroSnapshot.fetchedAtMs}|${participantOi.tradingDateLabel}|${newsLastFetchedMs}|${newsItems.length}|${activeFuturesBasis?.futuresLtp.toStringAsFixed(1) ?? ""}|${activeStraddleGamma?.atmStraddlePrice.toStringAsFixed(1) ?? ""}|${activeOrbLevels.stateLabel}';
     if (iFp != _lastIntelFp) {
       _lastIntelFp = iFp;
       intelVersion.value++;

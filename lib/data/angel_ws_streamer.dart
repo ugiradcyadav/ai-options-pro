@@ -81,8 +81,7 @@ class AngelWsStreamer {
   int _connectEpoch = 0;
   Timer? _heartbeatTimer;
   Timer? _reconnectTimer;
-    _manualDisconnect = false;
-    final myEpoch = ++_connectEpoch;
+  bool _manualDisconnect = false;
   bool isConnected = false;
   int totalTicksReceived = 0;
   int lastTickReceivedMs = 0;
@@ -133,7 +132,7 @@ class AngelWsStreamer {
         try {
           await ws.close();
         } catch (_err, _st) { AppErrorLogger.record('angel_ws_streamer', _err, _st); }
-        return;
+        return false;
       }
       _socket = ws;
       isConnected = true;
