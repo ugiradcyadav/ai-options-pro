@@ -111,6 +111,62 @@ class _DisclaimerEntryGateState extends State<_DisclaimerEntryGate> {
   }
 }
 
+/// T3: Rebuilds ONLY this tab, ONLY when its subscribed slice(s) actually changed AND the tab is visible.
+class _SliceTabScope extends StatefulWidget {
+  final Listenable listenable;
+  final bool isActive;
+  final WidgetBuilder builder;
+
+  const _SliceTabScope({
+    required this.listenable,
+    required this.isActive,
+    required this.builder,
+  });
+
+  @override
+  State<_SliceTabScope> createState() => _SliceTabScopeState();
+}
+
+class _SliceTabScopeState extends State<_SliceTabScope> {
+  bool _dirtyWhileHidden = false;
+
+  @override
+  void initState() {
+    super.initState();
+    widget.listenable.addListener(_onSliceUpdated);
+  }
+
+  @override
+  void didUpdateWidget(covariant _SliceTabScope oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.listenable != widget.listenable) {
+      oldWidget.listenable.removeListener(_onSliceUpdated);
+      widget.listenable.addListener(_onSliceUpdated);
+    }
+    if (widget.isActive && _dirtyWhileHidden) {
+      _dirtyWhileHidden = false;
+    }
+  }
+
+  void _onSliceUpdated() {
+    if (!mounted) return;
+    if (widget.isActive) {
+      setState(() {});
+    } else {
+      _dirtyWhileHidden = true;
+    }
+  }
+
+  @override
+  void dispose() {
+    widget.listenable.removeListener(_onSliceUpdated);
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => widget.builder(context);
+}
+
 class MainTerminalShell extends StatefulWidget {
   final AppState appState;
 
@@ -120,47 +176,107 @@ class MainTerminalShell extends StatefulWidget {
   State<MainTerminalShell> createState() => _MainTerminalShellState();
 }
 
-class _MainTerminalShellState extends State<MainTerminalShell> {
+class _MainTerminalShellState extends State<MainTerminalShell>
+    with WidgetsBindingObserver {
   int _currentIndex = 0;
+
+  late final Listenable _homeSlices;
+  late final Listenable _marketSlices;
+  late final Listenable _signalSlices;
+  late final Listenable _orderSlices;
+  late final Listenable _settingsSlices;
 
   @override
   void initState() {
     super.initState();
-    widget.appState.addListener(_onStateChanged);
+    WidgetsBinding.instance.addObserver(this);
+    final s = widget.appState;
+    _homeSlices = Listenable.merge([
+      s.quotesVersion,
+      s.signalsVersion,
+      s.intelVersion,
+      s.positionsVersion,
+    ]);
+    _marketSlices = Listenable.merge([
+      s.quotesVersion,
+      s.chainVersion,
+      s.intelVersion,
+    ]);
+    _signalSlices = Listenable.merge([
+      s.signalsVersion,
+      s.quotesVersion,
+    ]);
+    _orderSlices = Listenable.merge([
+      s.positionsVersion,
+      s.quotesVersion,
+    ]);
+    _settingsSlices = s.settingsVersion;
   }
 
-  void _onStateChanged() {
-    if (mounted) setState(() {});
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.paused ||
+        state == AppLifecycleState.detached) {
+      widget.appState.pauseRuntime();
+      DhanDataEngine.instance.pauseFeed();
+    } else if (state == AppLifecycleState.resumed) {
+      DhanDataEngine.instance.resumeFeed();
+      widget.appState.resumeRuntime();
+    }
   }
 
   @override
   void dispose() {
-    widget.appState.removeListener(_onStateChanged);
+    WidgetsBinding.instance.removeObserver(this);
+    widget.appState.pauseRuntime();
     DhanDataEngine.instance.disposeEngine();
     super.dispose();
   }
 
   void _switchToTab(int idx) {
     UiHaptics.tap();
-    setState(() => _currentIndex = idx.clamp(0, 4));
+    final next = idx.clamp(0, 4);
+    if (next == _currentIndex) return;
+    setState(() => _currentIndex = next);
   }
 
   @override
   Widget build(BuildContext context) {
-    final pages = <Widget>[
-      HomeScreen(appState: widget.appState, onNavigateTab: _switchToTab),
-      OptionChainScreen(appState: widget.appState),
-      SignalsScreen(appState: widget.appState),
-      PositionsScreen(appState: widget.appState),
-      SettingsScreen(appState: widget.appState),
-    ];
-
     return Scaffold(
       backgroundColor: QuantTheme.bgMain,
       body: SafeArea(
         child: IndexedStack(
           index: _currentIndex,
-          children: pages,
+          children: [
+            _SliceTabScope(
+              listenable: _homeSlices,
+              isActive: _currentIndex == 0,
+              builder: (_) => HomeScreen(
+                appState: widget.appState,
+                onNavigateTab: _switchToTab,
+              ),
+            ),
+            _SliceTabScope(
+              listenable: _marketSlices,
+              isActive: _currentIndex == 1,
+              builder: (_) => OptionChainScreen(appState: widget.appState),
+            ),
+            _SliceTabScope(
+              listenable: _signalSlices,
+              isActive: _currentIndex == 2,
+              builder: (_) => SignalsScreen(appState: widget.appState),
+            ),
+            _SliceTabScope(
+              listenable: _orderSlices,
+              isActive: _currentIndex == 3,
+              builder: (_) => PositionsScreen(appState: widget.appState),
+            ),
+            _SliceTabScope(
+              listenable: _settingsSlices,
+              isActive: _currentIndex == 4,
+              builder: (_) => SettingsScreen(appState: widget.appState),
+            ),
+          ],
         ),
       ),
       bottomNavigationBar: Container(
@@ -175,7 +291,8 @@ class _MainTerminalShellState extends State<MainTerminalShell> {
           backgroundColor: QuantTheme.bgSecondary,
           selectedItemColor: QuantTheme.accent,
           unselectedItemColor: QuantTheme.textSecondary,
-          selectedLabelStyle: QuantTheme.heading(size: 10, color: QuantTheme.accent),
+          selectedLabelStyle:
+              QuantTheme.heading(size: 10, color: QuantTheme.accent),
           unselectedLabelStyle: QuantTheme.label(size: 10),
           items: const [
             BottomNavigationBarItem(

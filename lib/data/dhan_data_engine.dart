@@ -594,26 +594,41 @@ class DhanDataEngine implements MarketDataProvider {
   }
 
   /// Rate-limit-safe reconciliation loop: 6s when WebSocket v2 is active, 2s fallback if WS drops
+  bool _isPaused = false;
+
+  void pauseFeed() {
+    _isPaused = true;
+    _pollTimer?.cancel();
+    _pollTimer = null;
+    _uiNotifyTimer?.cancel();
+    _uiNotifyTimer = null;
+    unawaited(AngelWsStreamer.instance.disconnect());
+  }
+
+  void resumeFeed() {
+    if (!_isPaused) return;
+    _isPaused = false;
+    if (AngelSmartApiEngine.instance.isConfigured) {
+      unawaited(_connectAngelWebSocket());
+      _startHighFrequencyStreamer();
+    }
+  }
+
   void _startHighFrequencyStreamer() {
     _pollTimer?.cancel();
     _pollTimer = Timer.periodic(highFreqRefreshInterval, (_) async {
-      if (!AngelSmartApiEngine.instance.isConfigured) {
-        onDataUpdated?.call();
-        return;
-      }
+      if (_isPaused) return;
+      if (!AngelSmartApiEngine.instance.isConfigured) return;
       final nowMs = DateTime.now().millisecondsSinceEpoch;
       final wsLive = AngelWsStreamer.instance.isConnected;
       final minRestGapMs = wsLive ? 6000 : 2000;
-      if (nowMs - _lastRestSnapshotMs < minRestGapMs) {
-        if (!wsLive) onDataUpdated?.call();
-        return;
-      }
+      if (nowMs - _lastRestSnapshotMs < minRestGapMs) return;
       if (_isFetchingTick) return;
       _isFetchingTick = true;
       try {
         await fetchOptionChainSnapshot(activeStreamingIndex);
-      } catch (_err, _st) { AppErrorLogger.record('dhan_data_engine', _err, _st); 
-      } finally {
+      } catch (_err, _st) { AppErrorLogger.record('dhan_data_engine', _err, _st); }
+      finally {
         _isFetchingTick = false;
       }
     });
@@ -621,8 +636,11 @@ class DhanDataEngine implements MarketDataProvider {
 
   @override
   void disposeEngine() {
+    _isPaused = true;
     _pollTimer?.cancel();
+    _pollTimer = null;
     _uiNotifyTimer?.cancel();
+    _uiNotifyTimer = null;
     unawaited(AngelWsStreamer.instance.disconnect());
   }
 }

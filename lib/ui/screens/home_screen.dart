@@ -12,6 +12,7 @@ import '../../engine/math_greeks.dart';
 import '../../engine/mtf_strategy_engine.dart';
 import '../../state/app_state.dart';
 import '../theme/quant_theme.dart';
+import '../widgets/data_health_chip.dart';
 import '../widgets/intel_layers_panel.dart';
 import '../widgets/pnl_streak_heatmap.dart';
 import 'signal_details_screen.dart';
@@ -651,10 +652,8 @@ class _HomeScreenState extends State<HomeScreen> {
                 ),
                 Row(
                   children: [
-                    QuantBadge(
-                      text: health.label,
-                      color: hCol,
-                      icon: Icons.circle,
+                    DataHealthChip(
+                      healthListenable: widget.appState.feedHealthNotifier,
                       darkSurface: true,
                     ),
                     const SizedBox(width: 6),

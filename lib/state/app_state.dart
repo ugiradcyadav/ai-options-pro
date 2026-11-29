@@ -4,6 +4,7 @@ import 'dart:math' as math;
 import 'package:flutter/foundation.dart';
 import '../core/models.dart';
 import '../data/constituent_flow_engine.dart';
+import '../data/angel_smartapi_engine.dart';
 import '../data/dhan_data_engine.dart';
 import '../data/flow_data_engine.dart';
 import '../data/forever_db.dart';
@@ -36,6 +37,26 @@ class AppState extends ChangeNotifier {
   bool isBusy = false;
   Timer? _supervisorTimer;
   Timer? _intelTimer;
+
+  // T3: Granular UI state slices (diff-only notifications)
+  final ValueNotifier<int> quotesVersion = ValueNotifier<int>(0);
+  final ValueNotifier<int> chainVersion = ValueNotifier<int>(0);
+  final ValueNotifier<int> signalsVersion = ValueNotifier<int>(0);
+  final ValueNotifier<int> positionsVersion = ValueNotifier<int>(0);
+  final ValueNotifier<int> settingsVersion = ValueNotifier<int>(0);
+  final ValueNotifier<int> intelVersion = ValueNotifier<int>(0);
+  final ValueNotifier<TypedFeedHealthState> feedHealthNotifier =
+      ValueNotifier<TypedFeedHealthState>(TypedFeedHealthState.initial);
+
+  String _lastQuotesFp = '';
+  String _lastChainFp = '';
+  String _lastSignalsFp = '';
+  String _lastPositionsFp = '';
+  String _lastSettingsFp = '';
+  String _lastIntelFp = '';
+  bool _runtimePaused = false;
+  bool _disposed = false;
+  int _lastSignalEvalMs = 0;
 
   // C4 & C5 Concurrency Locks
   bool _evalExitLock = false;
@@ -183,9 +204,17 @@ class AppState extends ChangeNotifier {
   }
 
   void _onMarketTick() {
+    if (_runtimePaused || _disposed) return;
     _updateOpenPositionsLtp();
-    unawaited(_runExitManagerAndSignalEval());
-    notifyListeners();
+    final changed = _syncSlices();
+    final nowMs = DateTime.now().millisecondsSinceEpoch;
+    final hasOpenPos = openPositions.any((p) => p.isOpen);
+    final engineLive =
+        DhanDataEngine.instance.dataHealth != DataHealthStatus.disconnected;
+    if (changed || hasOpenPos || (engineLive && nowMs - _lastSignalEvalMs >= 5000)) {
+      _lastSignalEvalMs = nowMs;
+      unawaited(_runExitManagerAndSignalEval());
+    }
   }
 
   /// C4 Fix: Strict single-flight lock prevents overlapping timer/tick exit races
@@ -214,7 +243,8 @@ class AppState extends ChangeNotifier {
       }
 
       await _evaluateCurrentIndexSignal();
-      notifyListeners();
+      final changed = _syncSlices();
+      if (changed && !_disposed) super.notifyListeners();
     } finally {
       _evalExitLock = false;
     }
@@ -562,5 +592,168 @@ class AppState extends ChangeNotifier {
       availableCapital: DhanDataEngine.instance.availableTradingCapital,
     );
     notifyListeners();
+  }
+
+  TypedFeedHealthState _buildFeedHealthState() {
+    final engine = DhanDataEngine.instance;
+    final angelErr = AngelSmartApiEngine.instance.lastError.trim();
+    final ageSec = engine.lastSyncTimestampMs > 0 ? engine.dataDelaySec.round() : 0;
+    if (engine.dataHealth == DataHealthStatus.live) {
+      return TypedFeedHealthState(
+        level: FeedHealthLevel.live,
+        ageSec: 0,
+        reason: engine.connectionStatusText,
+      );
+    }
+    if (engine.dataHealth == DataHealthStatus.delayed) {
+      return TypedFeedHealthState(
+        level: FeedHealthLevel.delayed,
+        ageSec: ageSec,
+        reason: angelErr.isNotEmpty ? angelErr : engine.connectionStatusText,
+      );
+    }
+    return TypedFeedHealthState(
+      level: FeedHealthLevel.failed,
+      ageSec: ageSec,
+      reason: angelErr.isNotEmpty ? angelErr : engine.connectionStatusText,
+      lastErrorSource: AppErrorLogger.lastErrorNotifier.value?.source ?? '',
+    );
+  }
+
+  bool _syncSlices({bool forceSettings = false}) {
+    if (_disposed) return false;
+    final engine = DhanDataEngine.instance;
+    bool anyChanged = false;
+
+    // 1. Typed feed health chip (only notifies DataHealthChip when changed)
+    final nextHealth = _buildFeedHealthState();
+    if (feedHealthNotifier.value != nextHealth) {
+      feedHealthNotifier.value = nextHealth;
+    }
+
+    // 2. Quotes slice
+    final qBuf = StringBuffer()
+      ..write(selectedIndex.index)
+      ..write('|')
+      ..write(engine.dataHealth.index)
+      ..write('|')
+      ..write(engine.connectionStatusText)
+      ..write('|')
+      ..write((engine.availableTradingCapital ?? 0.0).toStringAsFixed(1));
+    for (final u in UnderlyingIndex.values) {
+      qBuf
+        ..write('|')
+        ..write((engine.spotPrices[u] ?? 0.0).toStringAsFixed(2))
+        ..write(':')
+        ..write((engine.spotChangePct[u] ?? 0.0).toStringAsFixed(2))
+        ..write(':')
+        ..write(engine.selectedExpiry[u] ?? '');
+    }
+    final qFp = qBuf.toString();
+    final qChanged = qFp != _lastQuotesFp;
+    if (qChanged) {
+      _lastQuotesFp = qFp;
+      quotesVersion.value++;
+      anyChanged = true;
+    }
+
+    // 3. Option Chain slice (active index)
+    final rows = engine.optionChainRows[selectedIndex] ?? const [];
+    double ceSum = 0;
+    double peSum = 0;
+    int oiSum = 0;
+    for (final r in rows) {
+      ceSum += r.ceLtp;
+      peSum += r.peLtp;
+      oiSum += r.ceOi + r.peOi + r.ceBidQty + r.peAskQty;
+    }
+    final cFp = '${selectedIndex.index}|${engine.selectedExpiry[selectedIndex] ?? }|${rows.length}|${ceSum.toStringAsFixed(2)}|${peSum.toStringAsFixed(2)}|$oiSum';
+    final cChanged = cFp != _lastChainFp;
+    if (cChanged) {
+      _lastChainFp = cFp;
+      chainVersion.value++;
+      anyChanged = true;
+    }
+
+    // 4. Signals & Regime slice
+    final sig = currentSignal;
+    final reg = activeRegime;
+    final sFp = '${selectedIndex.index}|${sig?.action.index ?? -1}|${sig?.strike ?? 0}|${(sig?.entryPremium ?? 0).toStringAsFixed(2)}|${(sig?.confidencePct ?? 0).toStringAsFixed(1)}|${sig?.riskNote ?? }|${reg.regimeLabel}|${reg.bullProb.toStringAsFixed(2)}|${reg.bearProb.toStringAsFixed(2)}';
+    if (sFp != _lastSignalsFp) {
+      _lastSignalsFp = sFp;
+      signalsVersion.value++;
+      anyChanged = true;
+    }
+
+    // 5. Positions & Orders slice
+    final openCount = openPositions.where((p) => p.isOpen).length;
+    final pFp = '${orders.length}|${openPositions.length}|$openCount|${todayNetRealizedPnlIst.toStringAsFixed(2)}|${auditLogs.length}';
+    if (pFp != _lastPositionsFp || (openCount > 0 && (qChanged || cChanged))) {
+      _lastPositionsFp = pFp;
+      positionsVersion.value++;
+      anyChanged = true;
+    }
+
+    // 6. Intelligence layers slice (Macro, FII/DII, News, Minor Pulse)
+    final iFp = '${macroSnapshot.fetchedAtMs}|${participantOi.tradingDateLabel}|${newsLastFetchedMs}|${newsItems.length}|${activeFuturesBasis?.futuresLtp.toStringAsFixed(1) ?? }|${activeStraddleGamma?.atmStraddlePrice.toStringAsFixed(1) ?? }|${activeOrbLevels.stateLabel}';
+    if (iFp != _lastIntelFp) {
+      _lastIntelFp = iFp;
+      intelVersion.value++;
+      anyChanged = true;
+    }
+
+    // 7. Settings / Models / Backtest slice
+    final setFp = '${tradingMode.index}|${selectedIndex.index}|$isBusy|${identityHashCode(riskConfig)}|${sadhuMlReport.trained}|${identityHashCode(latestBacktest)}|${auditLogs.length}';
+    if (forceSettings || setFp != _lastSettingsFp) {
+      _lastSettingsFp = setFp;
+      settingsVersion.value++;
+      anyChanged = true;
+    }
+
+    return anyChanged;
+  }
+
+  @override
+  void notifyListeners() {
+    if (_disposed) return;
+    _syncSlices(forceSettings: true);
+    super.notifyListeners();
+  }
+
+  void pauseRuntime() {
+    _runtimePaused = true;
+    _supervisorTimer?.cancel();
+    _supervisorTimer = null;
+    _intelTimer?.cancel();
+    _intelTimer = null;
+  }
+
+  void resumeRuntime() {
+    if (_disposed) return;
+    _runtimePaused = false;
+    _supervisorTimer?.cancel();
+    _supervisorTimer = Timer.periodic(const Duration(seconds: 1), (_) {
+      _onMarketTick();
+    });
+    _intelTimer?.cancel();
+    _intelTimer = Timer.periodic(const Duration(seconds: 45), (_) {
+      unawaited(refreshAllIntelligenceLayers());
+    });
+    _syncSlices();
+  }
+
+  @override
+  void dispose() {
+    _disposed = true;
+    pauseRuntime();
+    DhanDataEngine.instance.onDataUpdated = null;
+    quotesVersion.dispose();
+    chainVersion.dispose();
+    signalsVersion.dispose();
+    positionsVersion.dispose();
+    settingsVersion.dispose();
+    intelVersion.dispose();
+    feedHealthNotifier.dispose();
+    super.dispose();
   }
 }

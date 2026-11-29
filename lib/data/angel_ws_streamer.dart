@@ -77,9 +77,12 @@ class AngelWsStreamer {
   static const int exchBseFo = 4;
 
   WebSocket? _socket;
+  StreamSubscription<dynamic>? _socketSub;
+  int _connectEpoch = 0;
   Timer? _heartbeatTimer;
   Timer? _reconnectTimer;
-  bool _manualDisconnect = false;
+    _manualDisconnect = false;
+    final myEpoch = ++_connectEpoch;
   bool isConnected = false;
   int totalTicksReceived = 0;
   int lastTickReceivedMs = 0;
@@ -111,6 +114,7 @@ class AngelWsStreamer {
     _clientCode = clientCode;
     _feedToken = feedToken;
     _manualDisconnect = false;
+    final myEpoch = ++_connectEpoch;
 
     await _closeSocketOnly();
 
@@ -125,11 +129,17 @@ class AngelWsStreamer {
         },
       ).timeout(const Duration(seconds: 8));
 
+      if (_manualDisconnect || myEpoch != _connectEpoch) {
+        try {
+          await ws.close();
+        } catch (_err, _st) { AppErrorLogger.record('angel_ws_streamer', _err, _st); }
+        return;
+      }
       _socket = ws;
       isConnected = true;
       onConnectionChanged?.call(true);
 
-      ws.listen(
+      _socketSub = ws.listen(
         _handleMessage,
         onError: (_) => _handleDisconnect(),
         onDone: _handleDisconnect,
@@ -356,6 +366,11 @@ class AngelWsStreamer {
 
   Future<void> _closeSocketOnly() async {
     _heartbeatTimer?.cancel();
+    _heartbeatTimer = null;
+    try {
+      await _socketSub?.cancel();
+    } catch (_err, _st) { AppErrorLogger.record('angel_ws_streamer', _err, _st); }
+    _socketSub = null;
     try {
       await _socket?.close();
     } catch (_err, _st) { AppErrorLogger.record('angel_ws_streamer', _err, _st); }
@@ -363,8 +378,10 @@ class AngelWsStreamer {
   }
 
   Future<void> disconnect() async {
+    _connectEpoch++;
     _manualDisconnect = true;
     _reconnectTimer?.cancel();
+    _reconnectTimer = null;
     isConnected = false;
     await _closeSocketOnly();
   }
