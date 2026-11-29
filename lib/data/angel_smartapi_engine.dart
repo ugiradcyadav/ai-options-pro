@@ -31,7 +31,6 @@ class AngelSmartApiEngine {
   static const _kAngelPin = 'sec_angel_pin';
   static const _kAngelTotpKey = 'sec_angel_totp_key';
   static const _kAngelOptInTotp = 'sec_angel_optin_totp';
-  static const _kAngelOptInTotp = 'sec_angel_optin_totp';
   static const _kAngelJwtToken = 'sec_angel_jwt_token';
   static const _kAngelRefreshToken = 'sec_angel_refresh_token';
   static const _kAngelSessionIstDate = 'sec_angel_session_ist_date';
@@ -122,19 +121,7 @@ class AngelSmartApiEngine {
     if (prefs.containsKey(_kSpOptInTotp)) await prefs.remove(_kSpOptInTotp);
   }
 
-  Future<void> _safeSecureDelete(String key) async {
-    try {
-      await _secure.delete(key: key);
-    } catch (_err, _st) {
-      AppErrorLogger.record('angel_smartapi_engine', _err, _st);
-    }
-  }
 
-  Future<void> _scrubLegacyPlaintextPrefs(SharedPreferences prefs) async {
-    if (prefs.containsKey(_kSpApiKey)) await prefs.remove(_kSpApiKey);
-    if (prefs.containsKey(_kSpClientCode)) await prefs.remove(_kSpClientCode);
-    if (prefs.containsKey(_kSpOptInTotp)) await prefs.remove(_kSpOptInTotp);
-  }
 
   static DateTime? parseJwtExpiryUtc(String token) {
     final clean = token.trim();
