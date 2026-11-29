@@ -30,6 +30,8 @@ class AngelSmartApiEngine {
   static const _kAngelClientCode = 'sec_angel_client_code';
   static const _kAngelPin = 'sec_angel_pin';
   static const _kAngelTotpKey = 'sec_angel_totp_key';
+  static const _kAngelOptInTotp = 'sec_angel_optin_totp';
+  static const _kAngelOptInTotp = 'sec_angel_optin_totp';
   static const _kAngelJwtToken = 'sec_angel_jwt_token';
   static const _kAngelRefreshToken = 'sec_angel_refresh_token';
   static const _kAngelSessionIstDate = 'sec_angel_session_ist_date';
@@ -106,6 +108,34 @@ class AngelSmartApiEngine {
     } catch (_err, _st) { AppErrorLogger.record('angel_smartapi_engine', _err, _st); }
   }
 
+  Future<void> _safeSecureDelete(String key) async {
+    try {
+      await _secure.delete(key: key);
+    } catch (_err, _st) {
+      AppErrorLogger.record('angel_smartapi_engine', _err, _st);
+    }
+  }
+
+  Future<void> _scrubLegacyPlaintextPrefs(SharedPreferences prefs) async {
+    if (prefs.containsKey(_kSpApiKey)) await prefs.remove(_kSpApiKey);
+    if (prefs.containsKey(_kSpClientCode)) await prefs.remove(_kSpClientCode);
+    if (prefs.containsKey(_kSpOptInTotp)) await prefs.remove(_kSpOptInTotp);
+  }
+
+  Future<void> _safeSecureDelete(String key) async {
+    try {
+      await _secure.delete(key: key);
+    } catch (_err, _st) {
+      AppErrorLogger.record('angel_smartapi_engine', _err, _st);
+    }
+  }
+
+  Future<void> _scrubLegacyPlaintextPrefs(SharedPreferences prefs) async {
+    if (prefs.containsKey(_kSpApiKey)) await prefs.remove(_kSpApiKey);
+    if (prefs.containsKey(_kSpClientCode)) await prefs.remove(_kSpClientCode);
+    if (prefs.containsKey(_kSpOptInTotp)) await prefs.remove(_kSpOptInTotp);
+  }
+
   static DateTime? parseJwtExpiryUtc(String token) {
     final clean = token.trim();
     if (clean.isEmpty) return null;
@@ -136,21 +166,62 @@ class AngelSmartApiEngine {
 
   Future<void> loadSavedConfig() async {
     final prefs = await SharedPreferences.getInstance();
-    final secApi = await _safeSecureRead(_kAngelApiKey);
-    final secClient = await _safeSecureRead(_kAngelClientCode);
+    var secApi = await _safeSecureRead(_kAngelApiKey);
+    var secClient = await _safeSecureRead(_kAngelClientCode);
 
-    apiKey = secApi.isNotEmpty ? secApi : (prefs.getString(_kSpApiKey) ?? '');
-    clientCode = secClient.isNotEmpty
-        ? secClient
-        : (prefs.getString(_kSpClientCode) ?? '');
+    final legacyApi = prefs.getString(_kSpApiKey) ?? '';
+    final legacyClient = prefs.getString(_kSpClientCode) ?? '';
+    if (secApi.isEmpty && legacyApi.isNotEmpty) {
+      secApi = legacyApi;
+      await _safeSecureWrite(_kAngelApiKey, secApi);
+    }
+    if (secClient.isEmpty && legacyClient.isNotEmpty) {
+      secClient = legacyClient;
+      await _safeSecureWrite(_kAngelClientCode, secClient);
+    }
+    await _scrubLegacyPlaintextPrefs(prefs);
+
+    apiKey = secApi;
+    clientCode = secClient;
     _pin = await _safeSecureRead(_kAngelPin);
     _totpKey = await _safeSecureRead(_kAngelTotpKey);
-    optInTotpSaved =
-        _totpKey.isNotEmpty || (prefs.getBool(_kSpOptInTotp) ?? false);
+    final secOptIn = await _safeSecureRead(_kAngelOptInTotp);
+    optInTotpSaved = _totpKey.isNotEmpty || secOptIn == 'true';
     jwtToken = await _safeSecureRead(_kAngelJwtToken);
     refreshToken = await _safeSecureRead(_kAngelRefreshToken);
     _lastSessionIstDate = await _safeSecureRead(_kAngelSessionIstDate);
     feedToken = await _safeSecureRead(_kAngelFeedToken);
+  }
+
+  Future<void> wipeAllCredentials() async {
+    await _safeSecureDelete(_kAngelApiKey);
+    await _safeSecureDelete(_kAngelClientCode);
+    await _safeSecureDelete(_kAngelPin);
+    await _safeSecureDelete(_kAngelTotpKey);
+    await _safeSecureDelete(_kAngelOptInTotp);
+    await _safeSecureDelete(_kAngelJwtToken);
+    await _safeSecureDelete(_kAngelRefreshToken);
+    await _safeSecureDelete(_kAngelSessionIstDate);
+    await _safeSecureDelete(_kAngelFeedToken);
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await _scrubLegacyPlaintextPrefs(prefs);
+    } catch (_err, _st) {
+      AppErrorLogger.record('angel_smartapi_engine', _err, _st);
+    }
+    await TotpAuthManager.clearAllCredentials();
+    apiKey = '';
+    clientCode = '';
+    _pin = '';
+    _totpKey = '';
+    optInTotpSaved = false;
+    jwtToken = '';
+    feedToken = '';
+    refreshToken = '';
+    _lastSessionIstDate = '';
+    feedDeadAlertActive = false;
+    feedDeadReason = '';
+    lastError = '';
   }
 
   static Future<String> getSelectedBroker() async {
@@ -263,7 +334,7 @@ class AngelSmartApiEngine {
     String newTotpSecret = '',
     String oneTimeOtp = '',
     bool optInStoreTotp = false,
-    bool rememberPin = true,
+    bool rememberPin = false,
   }) async {
     apiKey = newApiKey.trim();
     clientCode = newClientCode.trim().toUpperCase();
@@ -272,9 +343,7 @@ class AngelSmartApiEngine {
         newTotpSecret.trim().toUpperCase().replaceAll(RegExp(r'[^A-Z2-7]'), '');
 
     final prefs = await SharedPreferences.getInstance();
-    await prefs.setString(_kSpApiKey, apiKey);
-    await prefs.setString(_kSpClientCode, clientCode);
-    await prefs.setBool(_kSpOptInTotp, optInStoreTotp && cleanTotpKey.isNotEmpty);
+    await _scrubLegacyPlaintextPrefs(prefs);
 
     await _safeSecureWrite(_kAngelApiKey, apiKey);
     await _safeSecureWrite(_kAngelClientCode, clientCode);
@@ -282,19 +351,21 @@ class AngelSmartApiEngine {
     if (rememberPin && trimmedPin.isNotEmpty) {
       _pin = trimmedPin;
       await _safeSecureWrite(_kAngelPin, _pin);
-    } else if (!rememberPin) {
+    } else {
       _pin = '';
-      await _safeSecureWrite(_kAngelPin, '');
+      await _safeSecureDelete(_kAngelPin);
     }
 
     if (optInStoreTotp && cleanTotpKey.isNotEmpty) {
       _totpKey = cleanTotpKey;
       optInTotpSaved = true;
       await _safeSecureWrite(_kAngelTotpKey, _totpKey);
+      await _safeSecureWrite(_kAngelOptInTotp, 'true');
     } else {
       _totpKey = '';
       optInTotpSaved = false;
-      await _safeSecureWrite(_kAngelTotpKey, '');
+      await _safeSecureDelete(_kAngelTotpKey);
+      await _safeSecureDelete(_kAngelOptInTotp);
     }
 
     await setSelectedBroker('ANGEL');

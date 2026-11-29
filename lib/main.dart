@@ -6,6 +6,7 @@ import 'data/dhan_data_engine.dart';
 import 'data/forever_db.dart';
 import 'engine/strategy_settings.dart';
 import 'state/app_state.dart';
+import 'ui/screens/app_lock_gate.dart';
 import 'ui/screens/disclaimer_screen.dart';
 import 'ui/screens/home_screen.dart';
 import 'ui/screens/option_chain_screen.dart';
@@ -61,7 +62,7 @@ class AiOptionsProApp extends StatelessWidget {
           ],
         );
       },
-      home: _DisclaimerEntryGate(appState: globalAppState),
+      home: AppLockGate(child: _DisclaimerEntryGate(appState: globalAppState)),
     );
   }
 }

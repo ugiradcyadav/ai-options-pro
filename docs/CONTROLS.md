@@ -3,34 +3,18 @@
 > **PAPER ONLY • NOT INVESTMENT ADVICE**
 > Live broker order execution is hard-disabled. No "Approve Live Order" control exists in this build.
 
-## Global Controls (Every Screen)
-- **Permanent Top Banner:** Displays `PAPER ONLY • NOT INVESTMENT ADVICE • LIVE ORDERS DISABLED` across every tab, pushed screen, and modal flow.
-- **First-Run Disclaimer Gate (`disclaimer_screen.dart`):** Requires explicit acknowledgment before entering the terminal on initial launch.
+## Global Controls & Security Gates (Every Screen)
+- **Permanent Top Banner:** Displays `PAPER ONLY • NOT INVESTMENT ADVICE • LIVE ORDERS DISABLED` across every screen, plus a red `FEED DEAD` alert bar with `RETRY` if broker session renewal fails.
+- **Biometric / Device-PIN App Lock (`app_lock_gate.dart`):** Locks on cold launch and whenever the app is backgrounded/resumed.
+- **First-Run Disclaimer Gate (`disclaimer_screen.dart`):** Requires explicit acknowledgment before entering the terminal.
 
 ## Bottom Navigation Tabs (`lib/main.dart`)
-1. **Home (`home_screen.dart`):**
-   - Pull-to-refresh all intelligence layers (Macro, NSE Participant OI, Constituent Flow, Official News Wire).
-   - Index selector grid (`NIFTY 50`, `BANK NIFTY`, `FINNIFTY`, `SENSEX`) with live spot & intraday sparklines.
-   - Minor Intraday & 0-DTE Desk (Futures Basis, ATM Straddle, 5-level Order Book Depth Ladder, Heavyweight Drivers, 15m ORB).
-   - Measured Regime & Dealer Positioning summary.
-   - Quick Trade Intelligence card (taps through to `signal_details_screen.dart`).
-   - ATM ±2 Watchlist shortcut to the **Market** tab.
-   - Official Announcements Wire (`ALL / HIGH IMPACT / RBI / NSE / BSE`) with copy-link action.
-
-2. **Market (`option_chain_screen.dart` + embedded `pulse_flow_screen.dart`):**
-   - Index and expiry switcher.
-   - Sub-views inside the Market workspace including **Pulse & Flow** (`pulse_flow_screen.dart`), **Chain & OI**, and **IV & Greeks**.
-
-3. **Signals (`signals_screen.dart` -> `signal_details_screen.dart`):**
-   - Displays current paper trade signal analysis and rationale.
-   - Tapping a signal opens `signal_details_screen.dart` for full strike, stop-loss, target, and risk breakdown (paper simulation only).
-
-4. **Orders (`positions_screen.dart`):**
-   - Paper positions, simulated fills, P&L tracking, and manual paper exit controls.
-   - **No live broker order placement.**
-
+1. **Home (`home_screen.dart`):** Live Feed Health chip (tap for error diagnostics), Global Macro strip, 2x2 Index grid with sparklines, Minor Intraday & 0-DTE Desk, Measured Regime, Quick Trade Intelligence, NSE Participant OI, Journal Heatmap, ATM ±2 Watchlist, Official Announcements Wire.
+2. **Market (`option_chain_screen.dart` + `pulse_flow_screen.dart`):** Index/expiry switcher, Pulse & Flow, Option Chain & OI, IV & Greeks.
+3. **Signals (`signals_screen.dart` -> `signal_details_screen.dart`):** Paper trade signal analysis and strike breakdown.
+4. **Orders (`positions_screen.dart`):** Paper positions, simulated fills, P&L tracking, manual paper exit. Zero live orders.
 5. **More (`settings_screen.dart`):**
-   - **Settings / Broker Setup (`api_setup_screen.dart`):** Configure Angel One SmartAPI credentials and session connectivity.
-   - **Backtest (`backtest_screen.dart`):** Run on-device backtest, ML training, and Monte Carlo simulations on recorded data.
-   - **AI Models (`ai_model_lab_screen.dart`):** Inspect Sadhu AI model diagnostics and calibration metrics.
-   - **Storage:** Inspect local SQLite database tables and recorded snapshots.
+   - **Broker Setup (`api_setup_screen.dart`):** Angel One SmartAPI encrypted storage setup, `Remember PIN` (defaults to OFF), Auto-TOTP opt-in, and confirmed **Wipe Credentials** button.
+   - **Backtest (`backtest_screen.dart`):** On-device backtest, ML training, Monte Carlo simulations.
+   - **AI Models (`ai_model_lab_screen.dart`):** Model diagnostics and calibration metrics.
+   - **Storage:** Local SQLite tables and recorded snapshots.
