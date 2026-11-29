@@ -1,3 +1,4 @@
+import 'package:ai_options_pro/core/app_error_logger.dart';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:math' as math;
@@ -308,7 +309,7 @@ class SadhuMlEngine {
         'oosN': lastReport.oosSamples,
         'trainedAt': lastReport.trainedAtIso,
       }));
-    } catch (_) {}
+    } catch (_err, _st) { AppErrorLogger.record('sadhu_ml_engine', _err, _st); }
   }
 
   Future<bool> loadModelFromDisk() async {
@@ -338,7 +339,7 @@ class SadhuMlEngine {
         note: 'Loaded Sadhu ML (${_stumps.length} stumps • Brier ${brier.toStringAsFixed(3)})',
       );
       return true;
-    } catch (_) {
+    } catch (_err, _st) { AppErrorLogger.record('sadhu_ml_engine', _err, _st); 
       return false;
     }
   }

@@ -1,3 +1,4 @@
+import 'package:ai_options_pro/core/app_error_logger.dart';
 import 'dart:math' as math;
 import '../core/models.dart';
 import '../data/forever_db.dart';
@@ -357,7 +358,7 @@ class ExecutionEngine {
             message: already.reason,
           );
         }
-      } catch (_) {}
+      } catch (_err, _st) { AppErrorLogger.record('execution_engine', _err, _st); }
 
       final limitPrice = computeMarketableLimitPrice(
         isBuy: false,

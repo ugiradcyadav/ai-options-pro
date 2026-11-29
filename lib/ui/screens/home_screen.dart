@@ -1,3 +1,4 @@
+import 'package:ai_options_pro/core/app_error_logger.dart';
 import 'dart:math' as math;
 import 'package:flutter/material.dart';
 import 'package:intl/intl.dart' hide TextDirection;
@@ -59,7 +60,7 @@ class _HomeScreenState extends State<HomeScreen> {
           _sparkSeries[u] = pts;
           changed = true;
         }
-      } catch (_) {}
+      } catch (_err, _st) { AppErrorLogger.record('home_screen', _err, _st); }
     }
     if (changed && mounted) setState(() => {});
   }

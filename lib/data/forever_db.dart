@@ -1,3 +1,4 @@
+import 'package:ai_options_pro/core/app_error_logger.dart';
 import 'dart:io';
 import 'package:path/path.dart';
 import 'package:sqflite/sqflite.dart';
@@ -41,51 +42,51 @@ class ForeverDatabase {
       try {
         await db.execute(
             'ALTER TABLE positions ADD COLUMN legacy_unverified INTEGER DEFAULT 1');
-      } catch (_) {}
+      } catch (_err, _st) { AppErrorLogger.record('forever_db', _err, _st); }
       try {
         await db.execute(
             'ALTER TABLE positions ADD COLUMN stop_loss_price REAL DEFAULT 0');
-      } catch (_) {}
+      } catch (_err, _st) { AppErrorLogger.record('forever_db', _err, _st); }
       try {
         await db.execute(
             'ALTER TABLE positions ADD COLUMN target_price REAL DEFAULT 0');
-      } catch (_) {}
+      } catch (_err, _st) { AppErrorLogger.record('forever_db', _err, _st); }
       try {
         await db.execute(
             'ALTER TABLE positions ADD COLUMN trading_symbol TEXT DEFAULT ""');
-      } catch (_) {}
+      } catch (_err, _st) { AppErrorLogger.record('forever_db', _err, _st); }
       try {
         await db.execute(
             'ALTER TABLE positions ADD COLUMN opened_at_ms INTEGER DEFAULT 0');
-      } catch (_) {}
+      } catch (_err, _st) { AppErrorLogger.record('forever_db', _err, _st); }
       try {
         await db.execute(
             'ALTER TABLE positions ADD COLUMN closed_at_ms INTEGER');
-      } catch (_) {}
+      } catch (_err, _st) { AppErrorLogger.record('forever_db', _err, _st); }
       try {
         await db.execute(
             'ALTER TABLE trade_orders ADD COLUMN filled_qty INTEGER NOT NULL DEFAULT 0');
-      } catch (_) {}
+      } catch (_err, _st) { AppErrorLogger.record('forever_db', _err, _st); }
       try {
         await db.execute(
             'ALTER TABLE trade_orders ADD COLUMN client_correlation_id TEXT DEFAULT ""');
-      } catch (_) {}
+      } catch (_err, _st) { AppErrorLogger.record('forever_db', _err, _st); }
       try {
         await db.execute(
             'ALTER TABLE trade_orders ADD COLUMN security_id TEXT DEFAULT ""');
-      } catch (_) {}
+      } catch (_err, _st) { AppErrorLogger.record('forever_db', _err, _st); }
       try {
         await db.execute(
             'ALTER TABLE trade_orders ADD COLUMN trading_symbol TEXT DEFAULT ""');
-      } catch (_) {}
+      } catch (_err, _st) { AppErrorLogger.record('forever_db', _err, _st); }
       try {
         await db.execute(
             'ALTER TABLE trade_orders ADD COLUMN limit_price REAL DEFAULT 0');
-      } catch (_) {}
+      } catch (_err, _st) { AppErrorLogger.record('forever_db', _err, _st); }
       try {
         await db.execute(
             'ALTER TABLE trade_orders ADD COLUMN legacy_unverified INTEGER DEFAULT 1');
-      } catch (_) {}
+      } catch (_err, _st) { AppErrorLogger.record('forever_db', _err, _st); }
 
       await _createCoreTables(db);
     }

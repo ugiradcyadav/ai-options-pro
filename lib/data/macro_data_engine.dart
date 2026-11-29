@@ -1,3 +1,4 @@
+import 'package:ai_options_pro/core/app_error_logger.dart';
 import 'dart:convert';
 import 'package:http/http.dart' as http;
 
@@ -203,7 +204,7 @@ class MacroDataEngine {
         unitPrefix: spec['pre'] ?? '',
         unitSuffix: spec['suf'] ?? '',
       );
-    } catch (_) {
+    } catch (_err, _st) { AppErrorLogger.record('macro_data_engine', _err, _st); 
       return null;
     }
   }

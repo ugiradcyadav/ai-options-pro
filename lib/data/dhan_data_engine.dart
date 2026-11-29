@@ -1,3 +1,4 @@
+import 'package:ai_options_pro/core/app_error_logger.dart';
 import 'dart:async';
 import 'dart:convert';
 import 'dart:math' as math;
@@ -393,7 +394,7 @@ class DhanDataEngine implements MarketDataProvider {
         }
       }
       return false;
-    } catch (_) {
+    } catch (_err, _st) { AppErrorLogger.record('dhan_data_engine', _err, _st); 
       return false;
     }
   }
@@ -611,7 +612,7 @@ class DhanDataEngine implements MarketDataProvider {
       _isFetchingTick = true;
       try {
         await fetchOptionChainSnapshot(activeStreamingIndex);
-      } catch (_) {
+      } catch (_err, _st) { AppErrorLogger.record('dhan_data_engine', _err, _st); 
       } finally {
         _isFetchingTick = false;
       }

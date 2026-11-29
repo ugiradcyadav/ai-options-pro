@@ -1,3 +1,4 @@
+import 'package:ai_options_pro/core/app_error_logger.dart';
 import 'dart:convert';
 import 'dart:typed_data';
 import 'package:crypto/crypto.dart';
@@ -110,7 +111,7 @@ class TotpAuthManager {
       // WP-1: Never expose resp.body in logs or UI
       lastAuthError = 'Authentication failed (HTTP ${resp.statusCode}).';
       return false;
-    } catch (_) {
+    } catch (_err, _st) { AppErrorLogger.record('totp_auth', _err, _st); 
       lastAuthError = 'Network error while verifying broker session.';
       return false;
     }

@@ -1,3 +1,4 @@
+import 'package:ai_options_pro/core/app_error_logger.dart';
 import 'dart:convert';
 import 'package:intl/intl.dart' hide TextDirection;
 import 'package:shared_preferences/shared_preferences.dart';
@@ -120,7 +121,7 @@ class StrategySettingsEngine {
       changeLog
         ..clear()
         ..addAll(logs);
-    } catch (_) {}
+    } catch (_err, _st) { AppErrorLogger.record('strategy_settings', _err, _st); }
   }
 
   Future updateAndPersist(StrategySettings next, {String note = 'Updated settings'}) async {
@@ -141,7 +142,7 @@ class StrategySettingsEngine {
       await prefs.setString(_kSettingsJson, jsonEncode(next.toMap()));
       await prefs.setStringList(
           _kChangeLogList, changeLog.map((e) => e.toString()).toList());
-    } catch (_) {}
+    } catch (_err, _st) { AppErrorLogger.record('strategy_settings', _err, _st); }
     return null;
   }
 

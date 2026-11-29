@@ -1,3 +1,4 @@
+import 'package:ai_options_pro/core/app_error_logger.dart';
 import 'dart:convert';
 import 'package:http/http.dart' as http;
 
@@ -117,7 +118,7 @@ class TvScreenerEngine {
       lastFetchedMs = DateTime.now().millisecondsSinceEpoch;
       lastError = '';
       return out;
-    } catch (_) {
+    } catch (_err, _st) { AppErrorLogger.record('tv_screener_engine', _err, _st); 
       lastError = 'Screener network timeout.';
       return [];
     }

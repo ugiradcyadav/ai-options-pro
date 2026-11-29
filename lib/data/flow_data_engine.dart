@@ -1,3 +1,4 @@
+import 'package:ai_options_pro/core/app_error_logger.dart';
 import 'dart:convert';
 import 'dart:math' as math;
 import 'package:http/http.dart' as http;
@@ -205,7 +206,7 @@ class FlowDataEngine {
         return true;
       }
       return false;
-    } catch (_) {
+    } catch (_err, _st) { AppErrorLogger.record('flow_data_engine', _err, _st); 
       return false;
     }
   }

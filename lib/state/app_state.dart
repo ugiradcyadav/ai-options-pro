@@ -1,3 +1,4 @@
+import 'package:ai_options_pro/core/app_error_logger.dart';
 import 'dart:async';
 import 'dart:math' as math;
 import 'package:flutter/foundation.dart';
@@ -114,7 +115,7 @@ class AppState extends ChangeNotifier {
       if (loadedMl) {
         sadhuMlReport = SadhuMlEngine.instance.lastReport;
       }
-    } catch (_) {
+    } catch (_err, _st) { AppErrorLogger.record('app_state', _err, _st); 
       riskConfig = const RiskConfig();
     }
 
@@ -226,7 +227,7 @@ class AppState extends ChangeNotifier {
       auditLogs = await ForeverDatabase.instance.getAuditLogs();
       todayNetRealizedPnlIst =
           await ForeverDatabase.instance.computeTodayNetRealizedPnlIst();
-    } catch (_) {}
+    } catch (_err, _st) { AppErrorLogger.record('app_state', _err, _st); }
   }
 
   void setSelectedUnderlying(UnderlyingIndex index) {

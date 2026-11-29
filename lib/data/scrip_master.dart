@@ -1,3 +1,4 @@
+import 'package:ai_options_pro/core/app_error_logger.dart';
 import 'dart:convert';
 import 'package:http/http.dart' as http;
 import 'package:intl/intl.dart';
@@ -142,7 +143,7 @@ class ScripMasterEngine {
         }
       }
       client.close();
-    } catch (_) {}
+    } catch (_err, _st) { AppErrorLogger.record('scrip_master', _err, _st); }
   }
 
   /// T3.2 & T3.3: Resolves exact contract or returns null (caller must fail closed!)

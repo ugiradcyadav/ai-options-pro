@@ -1,3 +1,4 @@
+import 'package:ai_options_pro/core/app_error_logger.dart';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:isolate';
@@ -162,7 +163,7 @@ class ScripMasterEngine {
       if (files.isEmpty) return null;
       files.sort((a, b) => b.lastModifiedSync().compareTo(a.lastModifiedSync()));
       return files.first;
-    } catch (_) {
+    } catch (_err, _st) { AppErrorLogger.record('scrip_master_engine', _err, _st); 
       return null;
     }
   }

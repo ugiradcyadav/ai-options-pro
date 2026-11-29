@@ -1,3 +1,4 @@
+import 'package:ai_options_pro/core/app_error_logger.dart';
 import 'package:http/http.dart' as http;
 
 class MarketNewsItem {
@@ -218,7 +219,7 @@ class NewsWireEngine {
           if (resp.statusCode == 200 && resp.body.isNotEmpty) {
             return parseRssXml(resp.body, f['source']!);
           }
-        } catch (_) {}
+        } catch (_err, _st) { AppErrorLogger.record('news_wire_engine', _err, _st); }
         return const <MarketNewsItem>[];
       }));
 

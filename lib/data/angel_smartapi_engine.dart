@@ -1,3 +1,4 @@
+import 'package:ai_options_pro/core/app_error_logger.dart';
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
@@ -81,7 +82,7 @@ class AngelSmartApiEngine {
   Future<String> _safeSecureRead(String key) async {
     try {
       return (await _secure.read(key: key)) ?? '';
-    } catch (_) {
+    } catch (_err, _st) { AppErrorLogger.record('angel_smartapi_engine', _err, _st); 
       return '';
     }
   }
@@ -93,7 +94,7 @@ class AngelSmartApiEngine {
       } else {
         await _secure.write(key: key, value: value);
       }
-    } catch (_) {}
+    } catch (_err, _st) { AppErrorLogger.record('angel_smartapi_engine', _err, _st); }
   }
 
   static DateTime? parseJwtExpiryUtc(String token) {
@@ -109,7 +110,7 @@ class AngelSmartApiEngine {
         final expSec = (map['exp'] as num).toInt();
         return DateTime.fromMillisecondsSinceEpoch(expSec * 1000, isUtc: true);
       }
-    } catch (_) {}
+    } catch (_err, _st) { AppErrorLogger.record('angel_smartapi_engine', _err, _st); }
     return null;
   }
 
@@ -172,7 +173,7 @@ class AngelSmartApiEngine {
           }
           if (_resolvedLocalIp.isNotEmpty) break;
         }
-      } catch (_) {}
+      } catch (_err, _st) { AppErrorLogger.record('angel_smartapi_engine', _err, _st); }
       if (_resolvedLocalIp.isEmpty) _resolvedLocalIp = '192.168.1.1';
     }
 
@@ -194,7 +195,7 @@ class AngelSmartApiEngine {
               break;
             }
           }
-        } catch (_) {}
+        } catch (_err, _st) { AppErrorLogger.record('angel_smartapi_engine', _err, _st); }
       }
       if (_resolvedPublicIp.isEmpty) _resolvedPublicIp = _resolvedLocalIp;
     }
@@ -240,7 +241,7 @@ class AngelSmartApiEngine {
           return '[Angel ${code.isNotEmpty ? code : "HTTP ${resp.statusCode}"}] $msg';
         }
       }
-    } catch (_) {}
+    } catch (_err, _st) { AppErrorLogger.record('angel_smartapi_engine', _err, _st); }
     return '[Angel HTTP ${resp.statusCode}] Quote/Auth rejected.';
   }
 
@@ -355,7 +356,7 @@ class AngelSmartApiEngine {
       }
       lastError = _extractSafeBrokerError(resp);
       return false;
-    } catch (_) {
+    } catch (_err, _st) { AppErrorLogger.record('angel_smartapi_engine', _err, _st); 
       lastError = '[Sadhu AI] Network timeout connecting to Angel One.';
       return false;
     }
@@ -477,7 +478,7 @@ class AngelSmartApiEngine {
           return double.tryParse(net.toString());
         }
       }
-    } catch (_) {}
+    } catch (_err, _st) { AppErrorLogger.record('angel_smartapi_engine', _err, _st); }
     return null;
   }
 

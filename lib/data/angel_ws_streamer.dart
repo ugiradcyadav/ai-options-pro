@@ -1,3 +1,4 @@
+import 'package:ai_options_pro/core/app_error_logger.dart';
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
@@ -140,14 +141,14 @@ class AngelWsStreamer {
       _heartbeatTimer = Timer.periodic(const Duration(seconds: 10), (_) {
         try {
           _socket?.add('ping');
-        } catch (_) {}
+        } catch (_err, _st) { AppErrorLogger.record('angel_ws_streamer', _err, _st); }
       });
 
       if (_subscribedTokens.isNotEmpty) {
         _sendAction(action: 1, tokenMap: _subscribedTokens);
       }
       return true;
-    } catch (_) {
+    } catch (_err, _st) { AppErrorLogger.record('angel_ws_streamer', _err, _st); 
       isConnected = false;
       onConnectionChanged?.call(false);
       _scheduleReconnect();
@@ -207,7 +208,7 @@ class AngelWsStreamer {
     });
     try {
       _socket!.add(payload);
-    } catch (_) {}
+    } catch (_err, _st) { AppErrorLogger.record('angel_ws_streamer', _err, _st); }
   }
 
   void _handleMessage(dynamic data) {
@@ -326,7 +327,7 @@ class AngelWsStreamer {
         exchangeTimestampMs: exchTs > 0 ? exchTs : nowMs,
         receivedAtMs: nowMs,
       );
-    } catch (_) {
+    } catch (_err, _st) { AppErrorLogger.record('angel_ws_streamer', _err, _st); 
       return null;
     }
   }
@@ -357,7 +358,7 @@ class AngelWsStreamer {
     _heartbeatTimer?.cancel();
     try {
       await _socket?.close();
-    } catch (_) {}
+    } catch (_err, _st) { AppErrorLogger.record('angel_ws_streamer', _err, _st); }
     _socket = null;
   }
 

@@ -1,3 +1,4 @@
+import 'package:ai_options_pro/core/app_error_logger.dart';
 import 'package:http/http.dart' as http;
 import 'package:intl/intl.dart' hide TextDirection;
 
@@ -182,7 +183,7 @@ class ParticipantOiEngine {
               return current;
             }
           }
-        } catch (_) {}
+        } catch (_err, _st) { AppErrorLogger.record('participant_oi_engine', _err, _st); }
       }
 
       lastError = 'NSE Participant OI archive unavailable right now.';
