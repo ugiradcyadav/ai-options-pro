@@ -6,12 +6,14 @@ import 'data/dhan_data_engine.dart';
 import 'data/forever_db.dart';
 import 'engine/strategy_settings.dart';
 import 'state/app_state.dart';
+import 'ui/screens/disclaimer_screen.dart';
 import 'ui/screens/home_screen.dart';
 import 'ui/screens/option_chain_screen.dart';
 import 'ui/screens/positions_screen.dart';
 import 'ui/screens/settings_screen.dart';
 import 'ui/screens/signals_screen.dart';
 import 'ui/theme/quant_theme.dart';
+import 'ui/widgets/paper_only_banner.dart';
 
 final AppState globalAppState = AppState();
 
@@ -22,7 +24,6 @@ Future<void> main() async {
     DeviceOrientation.portraitDown,
   ]);
 
-  // WP-9: Show UI shell immediately; run DB & broker initialization in background
   runApp(const AiOptionsProApp());
   unawaited(_bootstrapOnDevice());
 }
@@ -43,11 +44,70 @@ class AiOptionsProApp extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return MaterialApp(
-      title: 'Sadhu AI — Quant Options Terminal',
+      title: 'Sadhu AI – Quant Options Terminal (Paper Only)',
       debugShowCheckedModeBanner: false,
       theme: QuantTheme.buildTheme(),
-      home: MainTerminalShell(appState: globalAppState),
+      builder: (context, child) {
+        return Column(
+          children: [
+            const PaperOnlyGlobalBanner(),
+            Expanded(
+              child: MediaQuery.removePadding(
+                context: context,
+                removeTop: true,
+                child: child ?? const SizedBox.shrink(),
+              ),
+            ),
+          ],
+        );
+      },
+      home: _DisclaimerEntryGate(appState: globalAppState),
     );
+  }
+}
+
+class _DisclaimerEntryGate extends StatefulWidget {
+  final AppState appState;
+
+  const _DisclaimerEntryGate({required this.appState});
+
+  @override
+  State<_DisclaimerEntryGate> createState() => _DisclaimerEntryGateState();
+}
+
+class _DisclaimerEntryGateState extends State<_DisclaimerEntryGate> {
+  bool? _accepted;
+
+  @override
+  void initState() {
+    super.initState();
+    _loadAcceptance();
+  }
+
+  Future<void> _loadAcceptance() async {
+    final ok = await DisclaimerGateScreen.isAccepted();
+    if (!mounted) return;
+    setState(() => _accepted = ok);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    if (_accepted == null) {
+      return const Scaffold(
+        backgroundColor: QuantTheme.bgMain,
+        body: Center(
+          child: CircularProgressIndicator(color: QuantTheme.headerNavy),
+        ),
+      );
+    }
+    if (_accepted == false) {
+      return DisclaimerGateScreen(
+        onAccepted: () {
+          if (mounted) setState(() => _accepted = true);
+        },
+      );
+    }
+    return MainTerminalShell(appState: widget.appState);
   }
 }
 
@@ -115,8 +175,7 @@ class _MainTerminalShellState extends State<MainTerminalShell> {
           backgroundColor: QuantTheme.bgSecondary,
           selectedItemColor: QuantTheme.accent,
           unselectedItemColor: QuantTheme.textSecondary,
-          selectedLabelStyle:
-              QuantTheme.heading(size: 10, color: QuantTheme.accent),
+          selectedLabelStyle: QuantTheme.heading(size: 10, color: QuantTheme.accent),
           unselectedLabelStyle: QuantTheme.label(size: 10),
           items: const [
             BottomNavigationBarItem(
