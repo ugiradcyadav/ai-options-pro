@@ -1056,4 +1056,179 @@ class AngelSmartApiEngine {
       'askQty': totalAskQty,
     };
   }
+
+  Map<String, String> _brokerJsonHeaders() => {
+        'Authorization': 'Bearer $jwtToken',
+        'Content-Type': 'application/json',
+        'Accept': 'application/json',
+        'X-UserType': 'USER',
+        'X-SourceID': 'WEB',
+        'X-ClientLocalIP': _resolvedLocalIp.isNotEmpty ? _resolvedLocalIp : '127.0.0.1',
+        'X-ClientPublicIP': _resolvedPublicIp.isNotEmpty ? _resolvedPublicIp : '106.193.147.98',
+        'X-MACAddress': 'fe80::216e:6507:bddb:64ed',
+        'X-PrivateKey': apiKey,
+      };
+
+  /// Fetches today 09:15 IST -> now 1-minute candles for any option contract to compute Session VWAP + 6/9 EMA.
+  Future<List<List<dynamic>>> fetchIntradayOptionCandles1m({
+    required String exchange,
+    required String symbolToken,
+  }) async {
+    if (symbolToken.isEmpty) return const [];
+    final ok = await ensureSession();
+    if (!ok || jwtToken.isEmpty) return const [];
+    try {
+      final istNow = DateTime.now().toUtc().add(const Duration(hours: 5, minutes: 30));
+      String two(int n) => n.toString().padLeft(2, '0');
+      final dateStr = '${istNow.year}-${two(istNow.month)}-${two(istNow.day)}';
+      final fromDate = '$dateStr 09:15';
+      final toDate = '$dateStr ${two(istNow.hour)}:${two(istNow.minute)}';
+      final resp = await http
+          .post(
+            Uri.parse('https://apiconnect.angelone.in/rest/secure/angelbroking/historical/v1/getCandleData'),
+            headers: _brokerJsonHeaders(),
+            body: jsonEncode({
+              'exchange': exchange,
+              'symboltoken': symbolToken,
+              'interval': 'ONE_MINUTE',
+              'fromdate': fromDate,
+              'todate': toDate,
+            }),
+          )
+          .timeout(const Duration(seconds: 8));
+      if (resp.statusCode != 200) return const [];
+      final decoded = jsonDecode(resp.body);
+      if (decoded is Map && decoded['status'] == true && decoded['data'] is List) {
+        return (decoded['data'] as List).whereType<List<dynamic>>().toList();
+      }
+    } catch (_err, _st) {
+      AppErrorLogger.record('angel_smartapi_engine', _err, _st);
+    }
+    return const [];
+  }
+
+  /// Places a live order on logged-in Angel One account (MARKET, LIMIT, or physical STOPLOSS_LIMIT).
+  Future> placeBrokerOrder({
+    required String tradingSymbol,
+    required String symbolToken,
+    required String exchange,
+    required String transactionType,
+    required int quantity,
+    String orderType = 'MARKET',
+    String variety = 'NORMAL',
+    String productType = 'INTRADAY',
+    double price = 0.0,
+    double triggerPrice = 0.0,
+  }) async {
+    final ok = await ensureSession();
+    if (!ok || jwtToken.isEmpty) {
+      return {'ok': false, 'message': 'Angel One session inactive. Login in Broker Setup.'};
+    }
+    try {
+      final payload = {
+        'variety': variety,
+        'tradingsymbol': tradingSymbol,
+        'symboltoken': symbolToken,
+        'transactiontype': transactionType,
+        'exchange': exchange,
+        'ordertype': orderType,
+        'producttype': productType,
+        'duration': 'DAY',
+        'price': price > 0 ? price.toStringAsFixed(2) : '0',
+        'squareoff': '0',
+        'stoploss': '0',
+        'triggerprice': triggerPrice > 0 ? triggerPrice.toStringAsFixed(2) : '0',
+        'quantity': quantity.toString(),
+      };
+      final resp = await http
+          .post(
+            Uri.parse('https://apiconnect.angelone.in/rest/secure/angelbroking/order/v1/placeOrder'),
+            headers: _brokerJsonHeaders(),
+            body: jsonEncode(payload),
+          )
+          .timeout(const Duration(seconds: 10));
+      final decoded = jsonDecode(resp.body);
+      if (resp.statusCode == 200 && decoded is Map && decoded['status'] == true) {
+        final data = decoded['data'];
+        final orderId = (data is Map ? (data['orderid'] ?? '') : '').toString();
+        return {'ok': true, 'orderId': orderId, 'message': 'Order placed: $orderId'};
+      }
+      final msg = (decoded is Map ? (decoded['message'] ?? decoded['errorcode']) : null)?.toString() ?? 'HTTP ${resp.statusCode}';
+      return {'ok': false, 'message': 'Angel Rejected: $msg'};
+    } catch (_err, _st) {
+      AppErrorLogger.record('angel_smartapi_engine', _err, _st);
+      return {'ok': false, 'message': 'Order request failed: $_err'};
+    }
+  }
+
+  /// Modifies an open physical Stop-Loss order on Angel One (used by Auto Trailing SL).
+  Future> modifyBrokerOrder({
+    required String orderId,
+    required String tradingSymbol,
+    required String symbolToken,
+    required String exchange,
+    required int quantity,
+    required double price,
+    required double triggerPrice,
+    String variety = 'STOPLOSS',
+    String orderType = 'STOPLOSS_LIMIT',
+    String productType = 'INTRADAY',
+  }) async {
+    if (orderId.isEmpty) return {'ok': false, 'message': 'Missing orderId'};
+    final ok = await ensureSession();
+    if (!ok || jwtToken.isEmpty) return {'ok': false, 'message': 'Session inactive'};
+    try {
+      final resp = await http
+          .post(
+            Uri.parse('https://apiconnect.angelone.in/rest/secure/angelbroking/order/v1/modifyOrder'),
+            headers: _brokerJsonHeaders(),
+            body: jsonEncode({
+              'variety': variety,
+              'orderid': orderId,
+              'ordertype': orderType,
+              'producttype': productType,
+              'duration': 'DAY',
+              'price': price.toStringAsFixed(2),
+              'triggerprice': triggerPrice.toStringAsFixed(2),
+              'quantity': quantity.toString(),
+              'tradingsymbol': tradingSymbol,
+              'symboltoken': symbolToken,
+              'exchange': exchange,
+            }),
+          )
+          .timeout(const Duration(seconds: 8));
+      final decoded = jsonDecode(resp.body);
+      if (resp.statusCode == 200 && decoded is Map && decoded['status'] == true) {
+        return {'ok': true, 'orderId': orderId, 'message': 'SL trailed to ₹${triggerPrice.toStringAsFixed(2)}'};
+      }
+      return {'ok': false, 'message': 'Modify failed (HTTP ${resp.statusCode})'};
+    } catch (_err, _st) {
+      AppErrorLogger.record('angel_smartapi_engine', _err, _st);
+      return {'ok': false, 'message': 'Modify error: $_err'};
+    }
+  }
+
+  /// Cancels an open order on Angel One (used for OCO cleanup when TP hits before SL).
+  Future<bool> cancelBrokerOrder({
+    required String orderId,
+    String variety = 'STOPLOSS',
+  }) async {
+    if (orderId.isEmpty) return false;
+    final ok = await ensureSession();
+    if (!ok || jwtToken.isEmpty) return false;
+    try {
+      final resp = await http
+          .post(
+            Uri.parse('https://apiconnect.angelone.in/rest/secure/angelbroking/order/v1/cancelOrder'),
+            headers: _brokerJsonHeaders(),
+            body: jsonEncode({'variety': variety, 'orderid': orderId}),
+          )
+          .timeout(const Duration(seconds: 8));
+      final decoded = jsonDecode(resp.body);
+      return resp.statusCode == 200 && decoded is Map && decoded['status'] == true;
+    } catch (_err, _st) {
+      AppErrorLogger.record('angel_smartapi_engine', _err, _st);
+      return false;
+    }
+  }
 }

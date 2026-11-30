@@ -12,6 +12,8 @@ import 'angel_ws_streamer.dart';
 import 'forever_db.dart';
 import '../core/background_feed_service.dart';
 import 'instrument_master_service.dart';
+import '../engine/live_trade_bracket_manager.dart';
+import '../engine/option_vwap_ema_engine.dart';
 import 'option_chain_recorder.dart';
 
 abstract class MarketDataProvider {
@@ -294,6 +296,17 @@ class MarketDataEngine implements MarketDataProvider {
       }
     }
 
+    final exchCode = index == UnderlyingIndex.sensex ? 'BFO' : 'NFO';
+    for (final r in rows) {
+      if (r.offset.abs() <= 1) {
+        if (r.ceSecurityId.isNotEmpty) {
+          unawaited(OptionVwapEmaEngine.instance.hydrateSessionCandles(exchange: exchCode, symbolToken: r.ceSecurityId));
+        }
+        if (r.peSecurityId.isNotEmpty) {
+          unawaited(OptionVwapEmaEngine.instance.hydrateSessionCandles(exchange: exchCode, symbolToken: r.peSecurityId));
+        }
+      }
+    }
     OptionChainRecorder.instance.registerDisplayedContracts(
       index: index,
       expiryIso: selectedExpiry[index] ?? '',
@@ -321,6 +334,8 @@ class MarketDataEngine implements MarketDataProvider {
   void _handleWsTick(LiveWsTick tick) {
     MicrostructureEngine.instance.ingestTick(tick);
     OptionChainRecorder.instance.ingestTick(tick);
+    OptionVwapEmaEngine.instance.ingestTick(tick);
+    LiveTradeBracketManager.instance.onLiveTick(tick);
 
     final nowMs = tick.receivedAtMs;
     lastSyncTimestampMs = nowMs;

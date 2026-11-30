@@ -24,6 +24,7 @@ class LiveWsTick {
   final double? highPrice;
   final double? lowPrice;
   final double? closePrice;
+  final double? avgTradedPrice;
   final int? volume;
   final int? openInterestRaw;
   final double? totalBuyQty;
@@ -45,6 +46,7 @@ class LiveWsTick {
     this.highPrice,
     this.lowPrice,
     this.closePrice,
+    this.avgTradedPrice,
     this.volume,
     this.openInterestRaw,
     this.totalBuyQty,
@@ -260,6 +262,7 @@ class AngelWsStreamer {
       double? highP;
       double? lowP;
       double? closeP;
+    double? avgTradedPrice;
       int? oiRaw;
       double? bestBid;
       double? bestAsk;
@@ -269,6 +272,8 @@ class AngelWsStreamer {
       final asks = <DepthLevel>[];
 
       if (mode >= 2 && bytes.length >= 123) {
+      final atpRaw = bd.getInt64(59, Endian.little);
+      if (atpRaw > 0) avgTradedPrice = atpRaw / 100.0;
         vol = bd.getInt64(67, Endian.little);
         totalBuy = bd.getFloat64(75, Endian.little);
         totalSell = bd.getFloat64(83, Endian.little);
@@ -323,6 +328,7 @@ class AngelWsStreamer {
         highPrice: highP,
         lowPrice: lowP,
         closePrice: closeP,
+      avgTradedPrice: avgTradedPrice,
         volume: vol,
         openInterestRaw: oiRaw,
         totalBuyQty: totalBuy,

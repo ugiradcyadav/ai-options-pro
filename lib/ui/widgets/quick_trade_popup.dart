@@ -1,0 +1,758 @@
+import 'dart:async';
+import 'package:flutter/material.dart';
+import '../../core/models.dart';
+import '../../data/market_data_engine.dart';
+import '../../engine/live_trade_bracket_manager.dart';
+import '../../engine/option_vwap_ema_engine.dart';
+import '../theme/quant_theme.dart';
+
+class QuickTradePopup {
+  QuickTradePopup._();
+
+  static Future<void> show({
+    required BuildContext context,
+    required UnderlyingIndex index,
+    required String expiryIso,
+    required StrikeRowSnapshot row,
+    required bool isCall,
+  }) async {
+    await showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: QuantTheme.bgPanel,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(18)),
+      ),
+      builder: (_) => _QuickTradeSheet(
+        index: index,
+        expiryIso: expiryIso,
+        initialRow: row,
+        isCall: isCall,
+      ),
+    );
+  }
+}
+
+class _QuickTradeSheet extends StatefulWidget {
+  final UnderlyingIndex index;
+  final String expiryIso;
+  final StrikeRowSnapshot initialRow;
+  final bool isCall;
+
+  const _QuickTradeSheet({
+    required this.index,
+    required this.expiryIso,
+    required this.initialRow,
+    required this.isCall,
+  });
+
+  @override
+  State<_QuickTradeSheet> createState() => _QuickTradeSheetState();
+}
+
+class _QuickTradeSheetState extends State<_QuickTradeSheet> {
+  Timer? _refreshTimer;
+
+  String _mode = 'PAPER'; // 'PAPER' | 'LIVE'
+  String _side = 'BUY'; // 'BUY' | 'SELL'
+  String _orderType = 'MARKET'; // 'MARKET' | 'LIMIT'
+  int _lots = 1;
+  bool _enableSl = true;
+  bool _enableTp = true;
+  bool _enableTrail = true;
+  bool _breakEvenLock = true;
+  bool _submitting = false;
+  String _statusMsg = '';
+  bool _statusIsError = false;
+
+  late final TextEditingController _limitCtrl;
+  late final TextEditingController _slCtrl;
+  late final TextEditingController _tpCtrl;
+  late final TextEditingController _trailPtsCtrl;
+
+  String get _token => widget.isCall
+      ? widget.initialRow.ceSecurityId
+      : widget.initialRow.peSecurityId;
+
+  String get _symbol {
+    final raw = widget.isCall
+        ? widget.initialRow.ceTradingSymbol
+        : widget.initialRow.peTradingSymbol;
+    if (raw.isNotEmpty) return raw;
+    return '${widget.index.dhanSymbol} ${widget.initialRow.strike} ${widget.isCall ? "CE" : "PE"}';
+  }
+
+  StrikeRowSnapshot get _liveRow {
+    final rows =
+        MarketDataEngine.instance.optionChainRows[widget.index] ?? const [];
+    for (final r in rows) {
+      if (r.strike == widget.initialRow.strike) return r;
+    }
+    return widget.initialRow;
+  }
+
+  double get _liveLtp =>
+      widget.isCall ? _liveRow.ceLtp : _liveRow.peLtp;
+
+  @override
+  void initState() {
+    super.initState();
+    final ltp = _liveLtp > 0 ? _liveLtp : 10.0;
+    _limitCtrl = TextEditingController(
+        text: LiveTradeBracketManager.snapToTick(ltp).toStringAsFixed(2));
+    _slCtrl = TextEditingController(
+        text: LiveTradeBracketManager.snapToTick(ltp * 0.85).toStringAsFixed(2));
+    _tpCtrl = TextEditingController(
+        text: LiveTradeBracketManager.snapToTick(ltp * 1.25).toStringAsFixed(2));
+    _trailPtsCtrl = TextEditingController(
+        text: LiveTradeBracketManager.snapToTick(ltp * 0.10).toStringAsFixed(1));
+
+    final exch = widget.index == UnderlyingIndex.sensex ? 'BFO' : 'NFO';
+    unawaited(OptionVwapEmaEngine.instance.hydrateSessionCandles(
+      exchange: exch,
+      symbolToken: _token,
+    ));
+
+    _refreshTimer = Timer.periodic(const Duration(milliseconds: 450), (_) {
+      if (mounted) setState(() {});
+    });
+  }
+
+  @override
+  void dispose() {
+    _refreshTimer?.cancel();
+    _limitCtrl.dispose();
+    _slCtrl.dispose();
+    _tpCtrl.dispose();
+    _trailPtsCtrl.dispose();
+    super.dispose();
+  }
+
+  void _syncDefaultsForSide(String nextSide) {
+    final ltp = _liveLtp > 0 ? _liveLtp : 10.0;
+    setState(() {
+      _side = nextSide;
+      if (nextSide == 'BUY') {
+        _slCtrl.text =
+            LiveTradeBracketManager.snapToTick(ltp * 0.85).toStringAsFixed(2);
+        _tpCtrl.text =
+            LiveTradeBracketManager.snapToTick(ltp * 1.25).toStringAsFixed(2);
+      } else {
+        _slCtrl.text =
+            LiveTradeBracketManager.snapToTick(ltp * 1.15).toStringAsFixed(2);
+        _tpCtrl.text =
+            LiveTradeBracketManager.snapToTick(ltp * 0.75).toStringAsFixed(2);
+      }
+    });
+  }
+
+  Future<void> _punchOrder() async {
+    if (_submitting) return;
+    final ltp = _liveLtp;
+    final qty = _lots * _liveRow.lotSize;
+    final slVal = _enableSl ? (double.tryParse(_slCtrl.text.trim()) ?? 0.0) : 0.0;
+    final tpVal = _enableTp ? (double.tryParse(_tpCtrl.text.trim()) ?? 0.0) : 0.0;
+    final trailVal =
+        _enableTrail ? (double.tryParse(_trailPtsCtrl.text.trim()) ?? 0.0) : 0.0;
+    final limVal = double.tryParse(_limitCtrl.text.trim()) ?? ltp;
+
+    if (_mode == 'LIVE') {
+      final confirmed = await showDialog<bool>(
+        context: context,
+        builder: (ctx) => AlertDialog(
+          backgroundColor: QuantTheme.bgPanel,
+          title: Text('Confirm LIVE Angel One Order',
+              style: QuantTheme.heading(size: 14, color: QuantTheme.negative)),
+          content: Text(
+            '$_side $_lots lot(s) ($qty qty) of $_symbol @ ${_orderType == "LIMIT" ? "₹${limVal.toStringAsFixed(2)}" : "MARKET (~₹${ltp.toStringAsFixed(2)})"}.\n'
+            'Physical Server SL: ${slVal > 0 ? "₹${slVal.toStringAsFixed(2)}" : "OFF"}\n'
+            'Target Profit: ${tpVal > 0 ? "₹${tpVal.toStringAsFixed(2)}" : "OFF"}\n'
+            'Trailing SL Step: ${trailVal > 0 ? "₹${trailVal.toStringAsFixed(1)}" : "OFF"}\n\n'
+            'This will execute on your logged-in Angel One account.',
+            style: QuantTheme.label(size: 11.5, color: QuantTheme.textPrimary),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.of(ctx).pop(false),
+              child: const Text('Cancel'),
+            ),
+            ElevatedButton(
+              onPressed: () => Navigator.of(ctx).pop(true),
+              style: ElevatedButton.styleFrom(
+                backgroundColor: QuantTheme.negative,
+                foregroundColor: Colors.white,
+              ),
+              child: const Text('CONFIRM LIVE ORDER'),
+            ),
+          ],
+        ),
+      );
+      if (confirmed != true || !mounted) return;
+    }
+
+    setState(() {
+      _submitting = true;
+      _statusMsg = _mode == 'LIVE'
+          ? 'Sending order to Angel One SmartAPI...'
+          : 'Executing paper bracket order...';
+      _statusIsError = false;
+    });
+
+    final res = await LiveTradeBracketManager.instance.punchTrade(
+      index: widget.index,
+      expiry: widget.expiryIso,
+      strike: _liveRow.strike,
+      isCall: widget.isCall,
+      side: _side,
+      mode: _mode,
+      symbolToken: _token,
+      tradingSymbol: _symbol,
+      lots: _lots,
+      lotSize: _liveRow.lotSize,
+      orderType: _orderType,
+      ltp: ltp,
+      limitPrice: limVal,
+      stopLossPrice: slVal,
+      targetPrice: tpVal,
+      trailingStepPts: trailVal,
+      breakEvenEnabled: _breakEvenLock,
+    );
+
+    if (!mounted) return;
+    setState(() {
+      _submitting = false;
+      _statusMsg = res.message;
+      _statusIsError = !res.success;
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final r = _liveRow;
+    final ltp = _liveLtp;
+    final delta = widget.isCall ? r.ceDelta : r.peDelta;
+    final bid = widget.isCall ? r.ceBid : r.peBid;
+    final ask = widget.isCall ? r.ceAsk : r.peAsk;
+    final vwap = OptionVwapEmaEngine.instance.evaluate(_token, ltp: ltp);
+    final qty = _lots * r.lotSize;
+    final estCost = ltp * qty;
+
+    final activeForToken = LiveTradeBracketManager.instance.activeBrackets
+        .where((b) => b.symbolToken == _token)
+        .toList();
+
+    final vwapColor = vwap.hasData
+        ? (vwap.isValidEntry ? QuantTheme.positive : QuantTheme.negative)
+        : QuantTheme.warning;
+
+    return SafeArea(
+      child: Padding(
+        padding: EdgeInsets.only(
+          left: 16,
+          right: 16,
+          top: 14,
+          bottom: MediaQuery.of(context).viewInsets.bottom + 14,
+        ),
+        child: SingleChildScrollView(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Row(
+                mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                children: [
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          '${widget.index.label} ${r.strike} ${widget.isCall ? "CE" : "PE"}',
+                          style: QuantTheme.heading(size: 15),
+                        ),
+                        Text(
+                          '$_symbol • Exp ${widget.expiryIso} • Lot ${r.lotSize}',
+                          style: QuantTheme.mono(
+                              size: 9.5, color: QuantTheme.textSecondary),
+                        ),
+                      ],
+                    ),
+                  ),
+                  Column(
+                    crossAxisAlignment: CrossAxisAlignment.end,
+                    children: [
+                      Text(
+                        '₹${ltp.toStringAsFixed(2)}',
+                        style: QuantTheme.mono(
+                          size: 16,
+                          color: QuantTheme.textPrimary,
+                          weight: FontWeight.w800,
+                        ),
+                      ),
+                      Text(
+                        '1m Δ ${delta >= 0 ? "+" : ""}${delta.toStringAsFixed(2)}',
+                        style: QuantTheme.mono(
+                          size: 10,
+                          color: QuantTheme.accent,
+                          weight: FontWeight.w700,
+                        ),
+                      ),
+                    ],
+                  ),
+                ],
+              ),
+              const SizedBox(height: 10),
+              // Live Session VWAP + 6 EMA + 9 EMA strip
+              Container(
+                width: double.infinity,
+                padding: const EdgeInsets.all(10),
+                decoration: BoxDecoration(
+                  color: vwapColor.withOpacity(0.10),
+                  borderRadius: BorderRadius.circular(10),
+                  border: Border.all(color: vwapColor.withOpacity(0.45)),
+                ),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Row(
+                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                      children: [
+                        Text(
+                          vwap.crossoverLabel,
+                          style: QuantTheme.mono(
+                            size: 10,
+                            color: vwapColor,
+                            weight: FontWeight.w800,
+                          ),
+                        ),
+                        Text(
+                          bid != null && ask != null
+                              ? 'Bid ${bid.toStringAsFixed(1)} | Ask ${ask.toStringAsFixed(1)}'
+                              : 'Session 09:15 IST',
+                          style: QuantTheme.mono(
+                              size: 9.5, color: QuantTheme.textSecondary),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 6),
+                    Row(
+                      children: [
+                        _statPill(
+                          'VWAP',
+                          vwap.hasData
+                              ? '₹${vwap.sessionVwap.toStringAsFixed(2)}'
+                              : 'Syncing...',
+                          vwap.isAboveVwap
+                              ? QuantTheme.positive
+                              : QuantTheme.negative,
+                        ),
+                        const SizedBox(width: 6),
+                        _statPill(
+                          '6 EMA',
+                          vwap.hasData
+                              ? '₹${vwap.ema6.toStringAsFixed(2)}'
+                              : '--',
+                          vwap.isEma6AboveVwap
+                              ? QuantTheme.positive
+                              : QuantTheme.textSecondary,
+                        ),
+                        const SizedBox(width: 6),
+                        _statPill(
+                          '9 EMA',
+                          vwap.hasData
+                              ? '₹${vwap.ema9.toStringAsFixed(2)}'
+                              : '--',
+                          vwap.isEma9AboveVwap
+                              ? QuantTheme.positive
+                              : QuantTheme.textSecondary,
+                        ),
+                      ],
+                    ),
+                  ],
+                ),
+              ),
+              const SizedBox(height: 12),
+              // Mode (PAPER / LIVE ANGEL) & Side (BUY / SELL)
+              Row(
+                children: [
+                  Expanded(
+                    child: _segPair(
+                      leftLabel: 'PAPER',
+                      rightLabel: 'LIVE ANGEL',
+                      value: _mode,
+                      leftVal: 'PAPER',
+                      rightVal: 'LIVE',
+                      rightActiveColor: QuantTheme.negative,
+                      onChanged: (v) => setState(() => _mode = v),
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: _segPair(
+                      leftLabel: 'BUY',
+                      rightLabel: 'SELL',
+                      value: _side,
+                      leftVal: 'BUY',
+                      rightVal: 'SELL',
+                      leftActiveColor: QuantTheme.positive,
+                      rightActiveColor: QuantTheme.negative,
+                      onChanged: _syncDefaultsForSide,
+                    ),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 10),
+              // Lots & Order Type
+              Row(
+                children: [
+                  Expanded(
+                    child: Container(
+                      padding: const EdgeInsets.symmetric(
+                          horizontal: 8, vertical: 6),
+                      decoration: BoxDecoration(
+                        color: QuantTheme.bgMain,
+                        borderRadius: BorderRadius.circular(8),
+                        border: Border.all(color: QuantTheme.border),
+                      ),
+                      child: Row(
+                        mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                        children: [
+                          IconButton(
+                            visualDensity: VisualDensity.compact,
+                            padding: EdgeInsets.zero,
+                            constraints: const BoxConstraints(),
+                            onPressed: _lots > 1
+                                ? () => setState(() => _lots--)
+                                : null,
+                            icon: const Icon(Icons.remove_circle_outline,
+                                size: 20),
+                          ),
+                          Column(
+                            children: [
+                              Text('$_lots Lot ($qty qty)',
+                                  style: QuantTheme.mono(
+                                      size: 11, weight: FontWeight.w800)),
+                              Text('~₹${estCost.toStringAsFixed(0)}',
+                                  style: QuantTheme.mono(
+                                      size: 9,
+                                      color: QuantTheme.textSecondary)),
+                            ],
+                          ),
+                          IconButton(
+                            visualDensity: VisualDensity.compact,
+                            padding: EdgeInsets.zero,
+                            constraints: const BoxConstraints(),
+                            onPressed: () => setState(() => _lots++),
+                            icon: const Icon(Icons.add_circle_outline, size: 20),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: _segPair(
+                      leftLabel: 'MARKET',
+                      rightLabel: 'LIMIT',
+                      value: _orderType,
+                      leftVal: 'MARKET',
+                      rightVal: 'LIMIT',
+                      onChanged: (v) => setState(() => _orderType = v),
+                    ),
+                  ),
+                ],
+              ),
+              if (_orderType == 'LIMIT') ...[
+                const SizedBox(height: 8),
+                _numField('Limit Price (₹)', _limitCtrl),
+              ],
+              const SizedBox(height: 10),
+              // SL + TP + Trailing SL controls
+              Row(
+                children: [
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Row(
+                          children: [
+                            Checkbox(
+                              visualDensity: VisualDensity.compact,
+                              value: _enableSl,
+                              onChanged: (v) =>
+                                  setState(() => _enableSl = v ?? false),
+                            ),
+                            Text('Server SL (₹)',
+                                style: QuantTheme.label(
+                                    size: 10.5, weight: FontWeight.w700)),
+                          ],
+                        ),
+                        if (_enableSl) _numField('SL Trigger', _slCtrl),
+                      ],
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Row(
+                          children: [
+                            Checkbox(
+                              visualDensity: VisualDensity.compact,
+                              value: _enableTp,
+                              onChanged: (v) =>
+                                  setState(() => _enableTp = v ?? false),
+                            ),
+                            Text('Target TP (₹)',
+                                style: QuantTheme.label(
+                                    size: 10.5, weight: FontWeight.w700)),
+                          ],
+                        ),
+                        if (_enableTp) _numField('TP Price', _tpCtrl),
+                      ],
+                    ),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 6),
+              Row(
+                children: [
+                  Checkbox(
+                    visualDensity: VisualDensity.compact,
+                    value: _enableTrail,
+                    onChanged: (v) =>
+                        setState(() => _enableTrail = v ?? false),
+                  ),
+                  Text('Trailing SL',
+                      style: QuantTheme.label(
+                          size: 10.5, weight: FontWeight.w700)),
+                  const SizedBox(width: 8),
+                  if (_enableTrail)
+                    Expanded(
+                      child: _numField('Trail Step (₹ pts)', _trailPtsCtrl),
+                    ),
+                  if (_enableTrail) ...[
+                    const SizedBox(width: 6),
+                    FilterChip(
+                      label: Text('BE Lock',
+                          style: QuantTheme.mono(size: 9.5)),
+                      selected: _breakEvenLock,
+                      onSelected: (v) => setState(() => _breakEvenLock = v),
+                    ),
+                  ],
+                ],
+              ),
+              const SizedBox(height: 12),
+              SizedBox(
+                width: double.infinity,
+                height: 46,
+                child: ElevatedButton.icon(
+                  onPressed: _submitting ? null : _punchOrder,
+                  icon: Icon(
+                    _mode == 'LIVE'
+                        ? Icons.bolt_rounded
+                        : Icons.science_outlined,
+                    size: 18,
+                  ),
+                  label: Text(
+                    _submitting
+                        ? 'Executing...'
+                        : 'PUNCH $_mode $_side ($qty qty)',
+                    style: QuantTheme.heading(size: 12.5, color: Colors.white),
+                  ),
+                  style: ElevatedButton.styleFrom(
+                    backgroundColor: _mode == 'LIVE'
+                        ? (_side == 'BUY'
+                            ? QuantTheme.positive
+                            : QuantTheme.negative)
+                        : QuantTheme.headerNavy,
+                    foregroundColor: Colors.white,
+                    shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(10),
+                    ),
+                  ),
+                ),
+              ),
+              if (_statusMsg.isNotEmpty) ...[
+                const SizedBox(height: 8),
+                Text(
+                  _statusMsg,
+                  style: QuantTheme.mono(
+                    size: 10.5,
+                    color: _statusIsError
+                        ? QuantTheme.negative
+                        : QuantTheme.positive,
+                  ),
+                ),
+              ],
+              if (activeForToken.isNotEmpty) ...[
+                const Divider(color: QuantTheme.border, height: 18),
+                Text('ACTIVE BRACKETS ON THIS STRIKE',
+                    style: QuantTheme.mono(
+                        size: 9.5,
+                        color: QuantTheme.textSecondary,
+                        weight: FontWeight.w800)),
+                const SizedBox(height: 6),
+                ...activeForToken.map((b) => Container(
+                      margin: const EdgeInsets.only(bottom: 6),
+                      padding: const EdgeInsets.all(8),
+                      decoration: BoxDecoration(
+                        color: QuantTheme.bgMain,
+                        borderRadius: BorderRadius.circular(8),
+                        border: Border.all(color: QuantTheme.border),
+                      ),
+                      child: Row(
+                        children: [
+                          Expanded(
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Text(
+                                  '${b.mode} ${b.side} ${b.quantity} @ ₹${b.entryPrice.toStringAsFixed(2)} | P&L ${b.unrealizedPnlInr >= 0 ? "+" : ""}₹${b.unrealizedPnlInr.toStringAsFixed(0)}',
+                                  style: QuantTheme.mono(
+                                    size: 10,
+                                    color: b.unrealizedPnlInr >= 0
+                                        ? QuantTheme.positive
+                                        : QuantTheme.negative,
+                                    weight: FontWeight.w700,
+                                  ),
+                                ),
+                                Text(
+                                  'SL ₹${b.currentSl.toStringAsFixed(2)} • TP ₹${b.targetPrice.toStringAsFixed(2)} • ${b.statusNote}',
+                                  style: QuantTheme.mono(
+                                      size: 9,
+                                      color: QuantTheme.textSecondary),
+                                ),
+                              ],
+                            ),
+                          ),
+                          TextButton(
+                            onPressed: () async {
+                              await LiveTradeBracketManager.instance
+                                  .closeBracketManually(b.id);
+                              if (mounted) setState(() {});
+                            },
+                            child: Text('EXIT',
+                                style: QuantTheme.mono(
+                                    size: 10,
+                                    color: QuantTheme.negative,
+                                    weight: FontWeight.w800)),
+                          ),
+                        ],
+                      ),
+                    )),
+              ],
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _statPill(String k, String v, Color col) {
+    return Expanded(
+      child: Container(
+        padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 5),
+        decoration: BoxDecoration(
+          color: QuantTheme.bgPanel,
+          borderRadius: BorderRadius.circular(6),
+          border: Border.all(color: QuantTheme.border),
+        ),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(k,
+                style: QuantTheme.mono(
+                    size: 8.5, color: QuantTheme.textSecondary)),
+            Text(v,
+                style: QuantTheme.mono(
+                    size: 10.5, color: col, weight: FontWeight.w800)),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _numField(String label, TextEditingController ctrl) {
+    return TextField(
+      controller: ctrl,
+      keyboardType: const TextInputType.numberWithOptions(decimal: true),
+      style: QuantTheme.mono(size: 11.5),
+      decoration: InputDecoration(
+        labelText: label,
+        labelStyle: QuantTheme.label(size: 10),
+        isDense: true,
+        filled: true,
+        fillColor: QuantTheme.bgMain,
+        contentPadding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+        border: OutlineInputBorder(
+          borderRadius: BorderRadius.circular(8),
+          borderSide: const BorderSide(color: QuantTheme.border),
+        ),
+      ),
+    );
+  }
+
+  Widget _segPair({
+    required String leftLabel,
+    required String rightLabel,
+    required String value,
+    required String leftVal,
+    required String rightVal,
+    Color leftActiveColor = QuantTheme.headerNavy,
+    Color rightActiveColor = QuantTheme.headerNavy,
+    required ValueChanged<String> onChanged,
+  }) {
+    final leftOn = value == leftVal;
+    return Row(
+      children: [
+        Expanded(
+          child: InkWell(
+            onTap: () => onChanged(leftVal),
+            child: Container(
+              height: 36,
+              alignment: Alignment.center,
+              decoration: BoxDecoration(
+                color: leftOn ? leftActiveColor : QuantTheme.bgMain,
+                borderRadius:
+                    const BorderRadius.horizontal(left: Radius.circular(8)),
+                border: Border.all(color: QuantTheme.border),
+              ),
+              child: Text(
+                leftLabel,
+                style: QuantTheme.mono(
+                  size: 10,
+                  color: leftOn ? Colors.white : QuantTheme.textPrimary,
+                  weight: FontWeight.w800,
+                ),
+              ),
+            ),
+          ),
+        ),
+        Expanded(
+          child: InkWell(
+            onTap: () => onChanged(rightVal),
+            child: Container(
+              height: 36,
+              alignment: Alignment.center,
+              decoration: BoxDecoration(
+                color: !leftOn ? rightActiveColor : QuantTheme.bgMain,
+                borderRadius:
+                    const BorderRadius.horizontal(right: Radius.circular(8)),
+                border: Border.all(color: QuantTheme.border),
+              ),
+              child: Text(
+                rightLabel,
+                style: QuantTheme.mono(
+                  size: 10,
+                  color: !leftOn ? Colors.white : QuantTheme.textPrimary,
+                  weight: FontWeight.w800,
+                ),
+              ),
+            ),
+          ),
+        ),
+      ],
+    );
+  }
+}

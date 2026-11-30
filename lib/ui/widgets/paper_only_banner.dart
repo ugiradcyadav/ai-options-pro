@@ -40,7 +40,7 @@ class PaperOnlyGlobalBanner extends StatelessWidget {
                   const SizedBox(width: 6),
                   Flexible(
                     child: Text(
-                      'PAPER ONLY • NOT INVESTMENT ADVICE • LIVE ORDERS DISABLED',
+                      'PAPER DEFAULT • ANGEL QUICK-TRADE (CONFIRM ON LIVE)',
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
                       textAlign: TextAlign.center,

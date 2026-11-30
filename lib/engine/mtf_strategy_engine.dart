@@ -3,6 +3,7 @@ import '../core/models.dart';
 import '../data/strike_selector.dart';
 import 'math_greeks.dart';
 import 'buyer_strike_expiry_engine.dart';
+import 'option_vwap_ema_engine.dart';
 import 'regime_engine.dart';
 import 'risk_engine.dart';
 import 'sadhu_ml_engine.dart';
@@ -96,9 +97,10 @@ class MtfStrategyEngine {
       } else if (regime.chopProb > maxChopRegimeProb) {
         badge = 'Chop';
       }
-    } else if (pcr >= bullishPcrThreshold && netOiFlowLots > 0) {
+    if (direction == SignalAction.noTrade) {
+      if (pcr >= bullishPcrThreshold &&
       badge = 'Bullish';
-    } else if (pcr <= bearishPcrThreshold && netOiFlowLots < 0) {
+      } else if (pcr <= bearishPcrThreshold &&
       badge = 'Bearish';
     }
 
@@ -277,12 +279,24 @@ class MtfStrategyEngine {
         !regime.hasSufficientData || regime.bearProb >= regime.bullProb;
 
     SignalAction direction = SignalAction.noTrade;
-    if (pcr >= bullishPcrThreshold &&
+    bool isDirectVwapCross = false;
+    final ceVwapAtm = OptionVwapEmaEngine.instance.evaluate(atmRow.ceSecurityId, ltp: atmRow.ceLtp, nowMs: nowMs);
+    final peVwapAtm = OptionVwapEmaEngine.instance.evaluate(atmRow.peSecurityId, ltp: atmRow.peLtp, nowMs: nowMs);
+    // Direct entry on FRESH 6/9 EMA x Session VWAP upward crossover
+    if (ceVwapAtm.isFreshCrossover && !peVwapAtm.isFreshCrossover) {
+      direction = SignalAction.buyCe;
+      isDirectVwapCross = true;
+    } else if (peVwapAtm.isFreshCrossover && !ceVwapAtm.isFreshCrossover) {
+      direction = SignalAction.buyPe;
+      isDirectVwapCross = true;
+    }
+    if (direction == SignalAction.noTrade) {
+      if (pcr >= bullishPcrThreshold &&
         netOiFlowLots >= reqOiLots &&
         signedSpotMom > 0.0003 &&
         bullRegimeOk) {
       direction = SignalAction.buyCe;
-    } else if (pcr <= bearishPcrThreshold &&
+      } else if (pcr <= bearishPcrThreshold &&
         netOiFlowLots <= -reqOiLots &&
         signedSpotMom < -0.0003 &&
         bearRegimeOk) {
@@ -302,6 +316,7 @@ class MtfStrategyEngine {
       );
     }
 
+    }
     final isCall = direction == SignalAction.buyCe;
     final expiryAssess = BuyerStrikeExpiryEngine.evaluateExpiry(
       activeExpiryIso: expiry,
@@ -331,6 +346,22 @@ class MtfStrategyEngine {
     final optAsk = isCall ? chosenRow.ceAsk : chosenRow.peAsk;
     final optAskQty = isCall ? chosenRow.ceAskQty : chosenRow.peAskQty;
     final optImb = isCall ? chosenRow.ceImbalance : chosenRow.peImbalance;
+
+    // Mandatory Session VWAP + 6/9 EMA Buy Rule (when session candles/VWAP available)
+    final vwapCheck = OptionVwapEmaEngine.instance.evaluate(
+      secId,
+      ltp: entryPrem,
+      nowMs: nowMs,
+    );
+    if (vwapCheck.hasData && !vwapCheck.isValidEntry) {
+      return _noTrade(
+        index,
+        expiry,
+        nowMs,
+        'BLOCKED: ${vwapCheck.crossoverLabel} (LTP ₹${entryPrem.toStringAsFixed(2)} vs VWAP ₹${vwapCheck.sessionVwap.toStringAsFixed(2)})',
+        extraReasons: [vwapCheck.summaryLine],
+      );
+    }
 
     if (secId.isEmpty || entryPrem < 2.0) {
       return _noTrade(
@@ -410,6 +441,8 @@ class MtfStrategyEngine {
     final actLabel = isCall ? 'Bullish BUY CE' : 'Bearish BUY PE';
     final strikeTag = picked?.strikeTag ?? 'ATM';
     final whyReasons = <String>[
+      if (isDirectVwapCross) '[WHY DIRECT ENTRY] Fresh 6/9 EMA crossed above Session VWAP (09:15 IST)',
+      vwapCheck.summaryLine,
       '[WHY DIRECTION] $dirWord alignment: PCR ${pcr.toStringAsFixed(2)} • ${settings.lookbackMinutes}m ΔOI $netOiFlowLots lots • Spot Mom ${(signedSpotMom * 100).toStringAsFixed(2)}%',
       '[WHY REGIME] ${regime.regimeLabel} (${regime.summaryNote})',
       '[WHY EXPIRY] ${expiryAssess.reason}',

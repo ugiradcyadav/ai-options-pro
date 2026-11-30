@@ -11,6 +11,8 @@ import 'package:ai_options_pro/data/participant_oi_engine.dart';
 import 'package:ai_options_pro/data/instrument_master_service.dart';
 import 'package:ai_options_pro/data/option_chain_recorder.dart';
 import 'package:ai_options_pro/engine/buyer_strike_expiry_engine.dart';
+import 'package:ai_options_pro/engine/live_trade_bracket_manager.dart';
+import 'package:ai_options_pro/engine/option_vwap_ema_engine.dart';
 import 'package:ai_options_pro/engine/risk_engine.dart';
 import 'package:ai_options_pro/engine/statutory_cost_service.dart';
 import 'package:ai_options_pro/engine/backtest_engine.dart';
@@ -820,6 +822,51 @@ void main() {
       );
       expect(assess.shouldRollToNext, isTrue);
       expect(assess.recommendedExpiryIso, '2026-12-08');
+    });
+  });
+
+  group('Session VWAP + 6/9 EMA & Trailing SL', () {
+    test('Detects fresh 6/9 EMA cross above Session VWAP and blocks when below VWAP', () {
+      final baseMs = DateTime.utc(2026, 11, 30, 3, 45).millisecondsSinceEpoch;
+      final closes = [100.0, 99.0, 98.0, 97.5, 97.0, 97.2, 98.0, 99.0, 102.5];
+      final bars = <SessionOptionBar>[];
+      for (int i = 0; i < closes.length; i++) {
+        bars.add(SessionOptionBar(
+          minuteBucketMs: baseMs + i * 60000,
+          open: closes[i],
+          high: closes[i] + 0.5,
+          low: closes[i] - 0.5,
+          close: closes[i],
+          barVolume: 1000,
+        ));
+      }
+      final crossSnap = OptionVwapEmaEngine.computeFromSessionBars(
+        bars: bars,
+        liveLtp: 103.0,
+      );
+      expect(crossSnap.hasData, isTrue);
+      expect(crossSnap.isAboveVwap, isTrue);
+      expect(crossSnap.isValidEntry, isTrue);
+      expect(crossSnap.isFreshCrossover, isTrue);
+
+      final belowSnap = OptionVwapEmaEngine.computeFromSessionBars(
+        bars: bars,
+        liveLtp: 92.0,
+      );
+      expect(belowSnap.isAboveVwap, isFalse);
+      expect(belowSnap.isValidEntry, isFalse);
+    });
+
+    test('Trailing SL ratchets upward cleanly with tick snapping and BE lock', () {
+      final sl = LiveTradeBracketManager.computeTrailedStopLoss(
+        side: 'BUY',
+        entryPrice: 100.0,
+        currentSl: 85.0,
+        bestLtp: 120.0,
+        trailingStepPts: 10.0,
+        breakEvenEnabled: true,
+      );
+      expect(sl, closeTo(110.0, 0.01));
     });
   });
 }

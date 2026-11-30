@@ -220,8 +220,8 @@ class FlowDataEngine {
       if (r.offset.abs() > 4) continue;
       if (r.ceLtp > 0) {
         final turnCr = (r.ceVolume * r.ceLtp) / 1e7;
-        final injCr = r.ceOiChange15m != null
-            ? (r.ceOiChange15m! * r.lotSize * r.ceLtp) / 1e7
+        final injCr = ((r.ceOiChange15m ?? r.ceOiChange5m) != null)
+            ? ((r.ceOiChange15m ?? r.ceOiChange5m)! * r.lotSize * r.ceLtp) / 1e7
             : null;
         out.add(StrikeMoneyInjection(
           strike: r.strike,
@@ -238,8 +238,8 @@ class FlowDataEngine {
       }
       if (r.peLtp > 0) {
         final turnCr = (r.peVolume * r.peLtp) / 1e7;
-        final injCr = r.peOiChange15m != null
-            ? (r.peOiChange15m! * r.lotSize * r.peLtp) / 1e7
+        final injCr = ((r.peOiChange15m ?? r.peOiChange5m) != null)
+            ? ((r.peOiChange15m ?? r.peOiChange5m)! * r.lotSize * r.peLtp) / 1e7
             : null;
         out.add(StrikeMoneyInjection(
           strike: r.strike,
@@ -289,7 +289,7 @@ class FlowDataEngine {
         maxPe = r.peOi;
         putWall = r.strike;
       }
-      if (r.ceOiChange15m != null && r.peOiChange15m != null) {
+      if (((r.ceOiChange15m ?? r.ceOiChange5m) != null) && ((r.peOiChange15m ?? r.peOiChange5m) != null)) {
         netOiChg = (netOiChg ?? 0) + (r.peOiChange15m! - r.ceOiChange15m!);
       }
       if (r.offset.abs() <= 2) {
