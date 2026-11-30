@@ -97,10 +97,9 @@ class MtfStrategyEngine {
       } else if (regime.chopProb > maxChopRegimeProb) {
         badge = 'Chop';
       }
-    if (direction == SignalAction.noTrade) {
-      if (pcr >= bullishPcrThreshold &&
+    } else if (pcr >= bullishPcrThreshold && netOiFlowLots > 0) {
       badge = 'Bullish';
-      } else if (pcr <= bearishPcrThreshold &&
+    } else if (pcr <= bearishPcrThreshold && netOiFlowLots < 0) {
       badge = 'Bearish';
     }
 
@@ -280,9 +279,16 @@ class MtfStrategyEngine {
 
     SignalAction direction = SignalAction.noTrade;
     bool isDirectVwapCross = false;
-    final ceVwapAtm = OptionVwapEmaEngine.instance.evaluate(atmRow.ceSecurityId, ltp: atmRow.ceLtp, nowMs: nowMs);
-    final peVwapAtm = OptionVwapEmaEngine.instance.evaluate(atmRow.peSecurityId, ltp: atmRow.peLtp, nowMs: nowMs);
-    // Direct entry on FRESH 6/9 EMA x Session VWAP upward crossover
+    final ceVwapAtm = OptionVwapEmaEngine.instance.evaluate(
+      atmRow.ceSecurityId,
+      ltp: atmRow.ceLtp,
+      nowMs: nowMs,
+    );
+    final peVwapAtm = OptionVwapEmaEngine.instance.evaluate(
+      atmRow.peSecurityId,
+      ltp: atmRow.peLtp,
+      nowMs: nowMs,
+    );
     if (ceVwapAtm.isFreshCrossover && !peVwapAtm.isFreshCrossover) {
       direction = SignalAction.buyCe;
       isDirectVwapCross = true;
@@ -291,12 +297,12 @@ class MtfStrategyEngine {
       isDirectVwapCross = true;
     }
     if (direction == SignalAction.noTrade) {
-      if (pcr >= bullishPcrThreshold &&
+    if (pcr >= bullishPcrThreshold &&
         netOiFlowLots >= reqOiLots &&
         signedSpotMom > 0.0003 &&
         bullRegimeOk) {
       direction = SignalAction.buyCe;
-      } else if (pcr <= bearishPcrThreshold &&
+    } else if (pcr <= bearishPcrThreshold &&
         netOiFlowLots <= -reqOiLots &&
         signedSpotMom < -0.0003 &&
         bearRegimeOk) {
@@ -347,7 +353,7 @@ class MtfStrategyEngine {
     final optAskQty = isCall ? chosenRow.ceAskQty : chosenRow.peAskQty;
     final optImb = isCall ? chosenRow.ceImbalance : chosenRow.peImbalance;
 
-    // Mandatory Session VWAP + 6/9 EMA Buy Rule (when session candles/VWAP available)
+    // Mandatory Session VWAP + 6/9 EMA Buy Rule
     final vwapCheck = OptionVwapEmaEngine.instance.evaluate(
       secId,
       ltp: entryPrem,

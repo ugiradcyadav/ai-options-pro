@@ -1108,7 +1108,7 @@ class AngelSmartApiEngine {
   }
 
   /// Places a live order on logged-in Angel One account (MARKET, LIMIT, or physical STOPLOSS_LIMIT).
-  Future> placeBrokerOrder({
+  Future<Map<String, dynamic>> placeBrokerOrder({
     required String tradingSymbol,
     required String symbolToken,
     required String exchange,
@@ -1162,7 +1162,7 @@ class AngelSmartApiEngine {
   }
 
   /// Modifies an open physical Stop-Loss order on Angel One (used by Auto Trailing SL).
-  Future> modifyBrokerOrder({
+  Future<Map<String, dynamic>> modifyBrokerOrder({
     required String orderId,
     required String tradingSymbol,
     required String symbolToken,
