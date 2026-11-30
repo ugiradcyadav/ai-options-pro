@@ -13,6 +13,8 @@ import 'package:ai_options_pro/data/option_chain_recorder.dart';
 import 'package:ai_options_pro/engine/buyer_strike_expiry_engine.dart';
 import 'package:ai_options_pro/engine/live_trade_bracket_manager.dart';
 import 'package:ai_options_pro/engine/option_vwap_ema_engine.dart';
+import 'package:ai_options_pro/engine/kronos_mini_engine.dart';
+import 'package:ai_options_pro/engine/ml_calibration_store.dart';
 import 'package:ai_options_pro/engine/risk_engine.dart';
 import 'package:ai_options_pro/engine/statutory_cost_service.dart';
 import 'package:ai_options_pro/engine/backtest_engine.dart';
@@ -867,6 +869,80 @@ void main() {
         breakEvenEnabled: true,
       );
       expect(sl, closeTo(110.0, 0.01));
+    });
+  });
+
+  group('Step 3: Kronos-Mini & Permanent FP64 Calibration', () {
+    test('KronosMiniEngine detects bullish expansion and enforces VWAP/EMA guardrail', () {
+      final baseMs = DateTime.utc(2026, 11, 30, 4, 0).millisecondsSinceEpoch;
+      final spotBars = <OneMinEnrichedBar>[];
+      for (int i = 0; i < 12; i++) {
+        final p = 25500.0 + (i * 12.0);
+        spotBars.add(OneMinEnrichedBar(
+          timestampMs: baseMs + i * 60000,
+          contractId: 'SPOT_NIFTY',
+          indexName: 'NIFTY 50',
+          expiry: '2026-12-01',
+          strike: 0,
+          optionType: 'SPOT',
+          strikeOffset: 0,
+          underlyingSpot: p,
+          open: p - 3.0,
+          high: p + 8.0,
+          low: p - 4.0,
+          close: p,
+          intervalVolume: 1000,
+          absoluteOi: 0,
+        ));
+      }
+      const belowVwap = OptionVwapEmaSnapshot(
+        hasData: true,
+        ltp: 95.0,
+        sessionVwap: 105.0,
+        ema6: 98.0,
+        ema9: 99.0,
+        isAboveVwap: false,
+        isEma6AboveVwap: false,
+        isEma9AboveVwap: false,
+        isFreshCrossover: false,
+        isValidEntry: false,
+        candleCount: 15,
+        crossoverLabel: 'BLOCKED: BELOW VWAP',
+        summaryLine: '[FAIL] Below VWAP',
+      );
+      final v = KronosMiniEngine.instance.evaluate(
+        index: UnderlyingIndex.nifty50,
+        spot: 25640.0,
+        recentSpotBars: spotBars,
+        chainRows: const [],
+        optionVwapEma: belowVwap,
+        evaluatingCall: true,
+        nowMs: baseMs + 12 * 60000,
+      );
+      expect(v.bias, KronosMiniBias.bullish);
+      expect(v.vwapEmaAligned, isFalse);
+      expect(v.summaryLine.contains('GUARDRAIL'), isTrue);
+    });
+
+    test('PersistedCalibrationSnapshot preserves full FP64 precision & monotonic OOS N', () {
+      final snap = PersistedCalibrationSnapshot(
+        modelVersion: 'RuleLogistic-FP64',
+        lastWatermarkMs: 1796025600000,
+        cumulativeBarsProcessed: 1850,
+        cumulativeOosN: 142,
+        closedEvalTrades: 28,
+        oosWinRatePct: 61.2676056,
+        oosCiLower: 53.25,
+        oosCiUpper: 69.28,
+        brierScore: 0.2148372,
+        weights: const {'wHtfOiFlow': 0.4215789, 'wMicroMomentum': 0.3189451},
+        savedAtMs: 1796025660000,
+      );
+      final roundTrip = PersistedCalibrationSnapshot.fromJson(snap.toJson());
+      expect(roundTrip, isNotNull);
+      expect(roundTrip!.cumulativeOosN, 142);
+      expect(roundTrip.brierScore, closeTo(0.2148372, 1e-7));
+      expect(roundTrip.weights['wHtfOiFlow'], closeTo(0.4215789, 1e-7));
     });
   });
 }

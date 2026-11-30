@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:math' as math;
 import 'package:flutter/material.dart';
 import '../../core/models.dart';
+import '../../data/forever_db.dart';
 import '../../data/market_data_engine.dart';
 import '../../engine/kronos_mini_engine.dart';
 import '../../engine/live_trade_bracket_manager.dart';
@@ -55,6 +56,7 @@ class _QuickTradeSheet extends StatefulWidget {
 
 class _QuickTradeSheetState extends State<_QuickTradeSheet> {
   Timer? _refreshTimer;
+  List<OneMinEnrichedBar> _spotBars = const [];
 
   String _mode = 'PAPER'; // 'PAPER' | 'LIVE'
   String _side = 'BUY'; // 'BUY' | 'SELL'
@@ -116,6 +118,7 @@ class _QuickTradeSheetState extends State<_QuickTradeSheet> {
       symbolToken: _token,
     ));
     unawaited(KronosMiniEngine.instance.probeNativeBundle());
+    unawaited(_loadSpotBarsForKronos());
 
     _refreshTimer = Timer.periodic(const Duration(milliseconds: 450), (_) {
       if (mounted) setState(() {});
@@ -123,6 +126,12 @@ class _QuickTradeSheetState extends State<_QuickTradeSheet> {
   }
 
   @override
+  Future<void> _loadSpotBarsForKronos() async {
+    final bars = await ForeverDatabase.instance
+        .getRecentBars(indexName: widget.index.label, limit: 128);
+    if (mounted) setState(() => _spotBars = bars);
+  }
+
   void dispose() {
     _refreshTimer?.cancel();
     _limitCtrl.dispose();
@@ -255,7 +264,7 @@ class _QuickTradeSheetState extends State<_QuickTradeSheet> {
     final kronos = KronosMiniEngine.instance.evaluate(
       index: widget.index,
       spot: mde.spotPrices[widget.index] ?? 0.0,
-      recentSpotBars: mde.recentBars[widget.index] ?? const [],
+      recentSpotBars: _spotBars,
       chainRows: mde.optionChainRows[widget.index] ?? const [],
       optionVwapEma: vwap,
       evaluatingCall: widget.isCall,

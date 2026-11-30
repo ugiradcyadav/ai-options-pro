@@ -37,6 +37,7 @@ class WhyTradeDecisionCard extends StatelessWidget {
     if (line.startsWith('[FAIL]') || line.startsWith('[BLOCKED')) {
       return QuantTheme.negative;
     }
+    if (line.startsWith('[KRONOS')) return QuantTheme.accent;
     if (line.startsWith('[WHY EXPIRY]') || line.startsWith('[WHY REGIME]')) {
       return QuantTheme.accent;
     }
@@ -52,6 +53,7 @@ class WhyTradeDecisionCard extends StatelessWidget {
     if (line.startsWith('[FAIL]') || line.startsWith('[BLOCKED')) {
       return Icons.cancel_outlined;
     }
+    if (line.startsWith('[KRONOS')) return Icons.memory_rounded;
     if (line.startsWith('[BREAKEVEN]')) {
       return Icons.calculate_outlined;
     }
