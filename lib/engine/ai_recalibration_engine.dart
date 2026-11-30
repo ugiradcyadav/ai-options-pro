@@ -265,57 +265,142 @@ class AiRecalibrationEngine {
   /// Evaluates strictly on real recorded closed non-legacy trades/bars; never fabricates metrics
   Future<void> recalibrateFromForeverDb() async {
     try {
-      final allBars = <OneMinEnrichedBar>[];
+      final byContract = <String, Map<int, _OosBarPoint>>{};
+
       for (final idx in UnderlyingIndex.values) {
         final bList = await ForeverDatabase.instance
-            .getRecentBars(indexName: idx.label, limit: 250);
-        allBars.addAll(bList.where((b) => b.optionType != 'SPOT'));
+            .getRecentBars(indexName: idx.label, limit: 20000);
+        for (final b in bList) {
+          if (b.optionType.toUpperCase() == 'SPOT' || b.close <= 0) continue;
+          final cKey = b.contractId.isNotEmpty
+              ? b.contractId
+              : '${b.indexName}|${b.expiry}|${b.strike}|${b.optionType.toUpperCase()}';
+          final bucketMs = (b.timestampMs ~/ 60000) * 60000;
+          final oiDelta = b.oiChange15m ?? b.oiChange5m;
+          byContract.putIfAbsent(cKey, () => <int, _OosBarPoint>{})[bucketMs] =
+              _OosBarPoint(
+            tsMs: bucketMs,
+            close: b.close,
+            oiLots: b.absoluteOi,
+            oiDelta: oiDelta,
+            imbalance: b.orderBookImbalance,
+          );
+        }
+
+        final deltaRows = await ForeverDatabase.instance
+            .loadOptionCandleDeltas(indexName: idx.label, limit: 20000);
+        for (final r in deltaRows) {
+          final close = (r['close_prem'] as num?)?.toDouble() ?? 0.0;
+          if (close <= 0) continue;
+          final tsRaw = (r['minute_bucket_ms'] as num?)?.toInt() ?? 0;
+          if (tsRaw <= 0) continue;
+          final cid = (r['contract_id'] ?? '').toString();
+          final cKey = cid.isNotEmpty
+              ? cid
+              : '${r['index_name']}|${r['expiry']}|${r['strike']}|${r['option_type']}';
+          final bucketMs = (tsRaw ~/ 60000) * 60000;
+          final oiLots = (r['oi_lots'] as num?)?.toInt() ?? 0;
+          final oiDelta = (r['oi_delta'] as num?)?.toInt();
+          final imb = (r['bid_ask_imbalance'] as num?)?.toDouble();
+
+          final contractMap =
+              byContract.putIfAbsent(cKey, () => <int, _OosBarPoint>{});
+          final prev = contractMap[bucketMs];
+          if (prev == null) {
+            contractMap[bucketMs] = _OosBarPoint(
+              tsMs: bucketMs,
+              close: close,
+              oiLots: oiLots,
+              oiDelta: oiDelta,
+              imbalance: imb,
+            );
+          } else {
+            contractMap[bucketMs] = _OosBarPoint(
+              tsMs: bucketMs,
+              close: prev.close,
+              oiLots: prev.oiLots > 0 ? prev.oiLots : oiLots,
+              oiDelta: prev.oiDelta ?? oiDelta,
+              imbalance: prev.imbalance ?? imb,
+            );
+          }
+        }
       }
 
-      trainedBarCount = allBars.length;
-      if (allBars.length < 40) {
+      int totalUniqueBars = 0;
+      final labeledSamples = <_OosLabeledSample>[];
+
+      for (final map in byContract.values) {
+        totalUniqueBars += map.length;
+        if (map.length < 9) continue;
+        final series = map.values.toList()
+          ..sort((a, b) => a.tsMs.compareTo(b.tsMs));
+
+        for (int i = 3; i < series.length - 5; i++) {
+          final cur = series[i];
+          final prevB = series[i - 3];
+          final futEnd = series[i + 5];
+          if (cur.close <= 0 || prevB.close <= 0) continue;
+          // Same-session continuity guard (avoid overnight jumps)
+          if ((cur.tsMs - prevB.tsMs) > 20 * 60000) continue;
+          if ((futEnd.tsMs - cur.tsMs) > 25 * 60000) continue;
+
+          final oiBase = cur.oiLots > 0 ? cur.oiLots.toDouble() : 1.0;
+          final rawOiDelta = cur.oiDelta ?? (cur.oiLots - prevB.oiLots);
+          final fOi = (rawOiDelta / oiBase).clamp(-1.0, 1.0);
+          final fMom =
+              ((cur.close - prevB.close) / prevB.close).clamp(-1.0, 1.0);
+          final fImb = (cur.imbalance ?? 0.0).clamp(-1.0, 1.0);
+
+          int label = 0;
+          for (int k = 1; k <= 5; k++) {
+            final fut = series[i + k];
+            final netRet = ((fut.close - cur.close) / cur.close) - 0.015;
+            if (netRet <= -0.08) {
+              label = 0;
+              break;
+            }
+            if (netRet >= 0.08) {
+              label = 1;
+              break;
+            }
+          }
+
+          labeledSamples.add(_OosLabeledSample(
+            tsMs: cur.tsMs,
+            features: [fOi, fMom, fImb],
+            label: label,
+          ));
+        }
+      }
+
+      trainedBarCount = totalUniqueBars;
+      labeledSamples.sort((a, b) => a.tsMs.compareTo(b.tsMs));
+
+      const int fixedWarmupSamples = 20;
+      const int embargoSamples = 5;
+      const int oosStartIdx = fixedWarmupSamples + embargoSamples;
+
+      if (labeledSamples.length <= oosStartIdx) {
         oosSampleCount = 0;
         validationWinRate = 50.0;
+        oosCiLower = 0.0;
+        oosCiUpper = 100.0;
         passedEvaluationGate = false;
+        lastCalibrationMs = DateTime.now().millisecondsSinceEpoch;
         modelVersion = _computeVersionHash();
         lastRecalibrationNote =
-            'Insufficient data (N=0, need $minOosTradesRequired OOS trades) • Rules-only active';
+            'Insufficient data (N=0, valid=${labeledSamples.length}/${oosStartIdx + 1} warmup) • Rules-only active';
+        final prefs = await SharedPreferences.getInstance();
+        await prefs.setInt('ai_oos_sample_count', oosSampleCount);
+        await prefs.setInt('ai_last_cal_ms', lastCalibrationMs);
         return;
       }
 
-      allBars.sort((a, b) => a.timestampMs.compareTo(b.timestampMs));
-      final splitIdx = (allBars.length * 0.60).floor();
-      const embargoBars = 5;
-
       final oosFeatures = <List<double>>[];
       final oosLabels = <int>[];
-
-      for (int i = splitIdx + embargoBars; i < allBars.length - 5; i++) {
-        final b = allBars[i];
-        final prevB = allBars[i - 3];
-        if (b.close <= 0 || prevB.close <= 0) continue;
-        if (b.oiChange15m == null || b.orderBookImbalance == null) continue;
-
-        final oiBase = b.absoluteOi > 0 ? b.absoluteOi.toDouble() : 1.0;
-        final fOi = (b.oiChange15m! / oiBase).clamp(-1.0, 1.0);
-        final fMom = ((b.close - prevB.close) / prevB.close).clamp(-1.0, 1.0);
-        final fImb = b.orderBookImbalance!.clamp(-1.0, 1.0);
-
-        int label = 0;
-        for (int k = 1; k <= 5; k++) {
-          final fut = allBars[i + k];
-          final netRet = ((fut.close - b.close) / b.close) - 0.015;
-          if (netRet <= -0.08) {
-            label = 0;
-            break;
-          }
-          if (netRet >= 0.08) {
-            label = 1;
-            break;
-          }
-        }
-        oosFeatures.add([fOi, fMom, fImb]);
-        oosLabels.add(label);
+      for (int i = oosStartIdx; i < labeledSamples.length; i++) {
+        oosFeatures.add(labeledSamples[i].features);
+        oosLabels.add(labeledSamples[i].label);
       }
 
       final oosMetrics = evaluateUnclampedOutOfSample(oosFeatures, oosLabels);
@@ -340,4 +425,32 @@ class AiRecalibrationEngine {
       _logEngineError('recalibrateFromForeverDb', e);
     }
   }
+}
+
+class _OosBarPoint {
+  final int tsMs;
+  final double close;
+  final int oiLots;
+  final int? oiDelta;
+  final double? imbalance;
+
+  const _OosBarPoint({
+    required this.tsMs,
+    required this.close,
+    required this.oiLots,
+    required this.oiDelta,
+    required this.imbalance,
+  });
+}
+
+class _OosLabeledSample {
+  final int tsMs;
+  final List<double> features;
+  final int label;
+
+  const _OosLabeledSample({
+    required this.tsMs,
+    required this.features,
+    required this.label,
+  });
 }
