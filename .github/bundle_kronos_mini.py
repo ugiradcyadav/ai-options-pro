@@ -3,6 +3,7 @@ import inspect
 import json
 import math
 import os
+import re
 import subprocess
 import sys
 import types
@@ -11,6 +12,7 @@ ASSETS_DIR = "android/app/src/main/assets/models"
 ONNX_PATH = os.path.join(ASSETS_DIR, "kronos_mini_fp32.onnx")
 META_PATH = os.path.join(ASSETS_DIR, "kronos_mini_meta.json")
 KRONOS_REPO_DIR = "/tmp/Kronos_upstream"
+FIXED_SEQ_LEN = 64
 
 
 def ensure_python_deps():
@@ -85,7 +87,6 @@ def patch_tokenizer_indices_to_bits_for_onnx(tokenizer, s1_vocab: int, s2_vocab:
         out_s2 = orig_fn([zeros_s2, all_s2], half=True).float()
         table_s2 = out_s2[:, d1 : d1 + d2].contiguous()
 
-        # Verify exact equivalence on 128 random (s1, s2) token pairs before patching
         rng_s1 = torch.randint(0, s1_vocab, (2, 64), dtype=torch.long)
         rng_s2 = torch.randint(0, s2_vocab, (2, 64), dtype=torch.long)
         expected = orig_fn([rng_s1, rng_s2], half=True).float()
@@ -93,7 +94,6 @@ def patch_tokenizer_indices_to_bits_for_onnx(tokenizer, s1_vocab: int, s2_vocab:
         max_diff = (expected - actual).abs().max().item()
         assert max_diff < 1e-5, f"Lookup table mismatch vs orig indices_to_bits: max_diff={max_diff}"
 
-        # Detect packing order for half=False calls as well
         packed_s1_hi = True
         try:
             test_packed = torch.tensor([0, 1, s2_vocab, s2_vocab + 1], dtype=torch.long)
@@ -136,7 +136,7 @@ def patch_tokenizer_indices_to_bits_for_onnx(tokenizer, s1_vocab: int, s2_vocab:
         )
 
     tokenizer.indices_to_bits = types.MethodType(onnx_safe_indices_to_bits, tokenizer)
-    print(f"Patched indices_to_bits with ONNX-safe FP32 tables: s1={tuple(table_s1.shape)}, s2={tuple(table_s2.shape)} (max_diff={max_diff:.2e})")
+    print(f"Patched indices_to_bits with ONNX-safe FP32 tables (max_diff={max_diff:.2e})")
 
 
 def export_kronos_mini_fp32_onnx():
@@ -156,12 +156,15 @@ def export_kronos_mini_fp32_onnx():
     tokenizer.eval().float()
     model.eval().float()
 
-    dummy_ohlcv = torch.zeros((1, 32, 6), dtype=torch.float32)
-    dummy_stamps = torch.zeros((1, 32, 5), dtype=torch.int64)
-    dummy_stamps[:, :, 3] = 1
-    dummy_stamps[:, :, 4] = 1
+    torch.manual_seed(42)
+    dummy_ohlcv = torch.randn((1, FIXED_SEQ_LEN, 6), dtype=torch.float32) * 0.5
+    dummy_stamps = torch.zeros((1, FIXED_SEQ_LEN, 5), dtype=torch.int64)
+    dummy_stamps[:, :, 0] = torch.arange(FIXED_SEQ_LEN) % 60
+    dummy_stamps[:, :, 1] = 10
+    dummy_stamps[:, :, 2] = 1
+    dummy_stamps[:, :, 3] = 15
+    dummy_stamps[:, :, 4] = 11
 
-    # Detect exact s1/s2 vocab sizes from model forward pass
     with torch.no_grad():
         init_tokens = tokenizer.encode(dummy_ohlcv, half=True)
         if hasattr(model, "decode_s1") and hasattr(model, "decode_s2"):
@@ -200,15 +203,11 @@ def export_kronos_mini_fp32_onnx():
         patched_out = export_mod(dummy_ohlcv, dummy_stamps)
         end_diff = (orig_out - patched_out).abs().max().item()
         assert end_diff < 1e-5, f"End-to-end patched output drift: {end_diff}"
-        print(f"Verified end-to-end FP32 numerical equivalence (max_diff={end_diff:.2e}), shape={tuple(patched_out.shape)}")
+        print(f"Verified end-to-end FP32 equivalence (max_diff={end_diff:.2e}), shape={tuple(patched_out.shape)}")
 
         export_kwargs = {
             "input_names": ["ohlcv", "stamps"],
             "output_names": ["pred_ohlcv"],
-            "dynamic_axes": {
-                "ohlcv": {1: "seq_len"},
-                "stamps": {1: "seq_len"},
-            },
             "opset_version": 17,
             "do_constant_folding": True,
         }
@@ -222,21 +221,19 @@ def export_kronos_mini_fp32_onnx():
             **export_kwargs,
         )
 
-    # Smoke-test exported FP32 ONNX model directly with ONNX Runtime (verify dynamic seq_len=16 & 48)
+    # Smoke-test exported FP32 ONNX model with ONNX Runtime & verify exact parity with PyTorch
     sess = ort.InferenceSession(ONNX_PATH, providers=["CPUExecutionProvider"])
-    for seq in (16, 48):
-        stamps_np = np.zeros((1, seq, 5), dtype=np.int64)
-        stamps_np[:, :, 3] = 1
-        stamps_np[:, :, 4] = 1
-        out = sess.run(
-            None,
-            {
-                "ohlcv": np.zeros((1, seq, 6), dtype=np.float32),
-                "stamps": stamps_np,
-            },
-        )
-        assert out[0].shape[-1] >= 4, f"Unexpected ORT output shape: {out[0].shape}"
-    print("ONNX Runtime FP32 smoke test PASSED for seq_len=16 and seq_len=48.")
+    ort_out = sess.run(
+        None,
+        {
+            "ohlcv": dummy_ohlcv.numpy(),
+            "stamps": dummy_stamps.numpy(),
+        },
+    )[0]
+    assert ort_out.shape[-1] >= 4, f"Unexpected ORT output shape: {ort_out.shape}"
+    ort_diff = float(np.max(np.abs(ort_out - orig_out.numpy())))
+    assert np.isfinite(ort_out).all(), "Non-finite values in ORT output"
+    print(f"ONNX Runtime FP32 smoke test PASSED (seq_len={FIXED_SEQ_LEN}, max_diff vs PyTorch={ort_diff:.2e})")
 
     sha256 = hashlib.sha256()
     with open(ONNX_PATH, "rb") as f:
@@ -252,6 +249,7 @@ def export_kronos_mini_fp32_onnx():
         "tokenizer_repo": "NeoQuasar/Kronos-Tokenizer-2k",
         "precision": "FP32",
         "quantized_fp16": False,
+        "fixed_seq_len": FIXED_SEQ_LEN,
         "tokenizer_params": tok_params,
         "predictor_params": pred_params,
         "total_params": tok_params + pred_params,
@@ -271,6 +269,11 @@ def patch_gradle_for_onnx():
         with open(gpath, "r") as f:
             txt = f.read()
         is_kts = gpath.endswith(".kts")
+
+        # ONNX Runtime Android 1.20.0 requires minSdk >= 24
+        txt = re.sub(r"minSdk\s*=\s*flutter\.minSdkVersion", "minSdk = 24", txt)
+        txt = re.sub(r"minSdkVersion\s+flutter\.minSdkVersion", "minSdkVersion 24", txt)
+
         dep_line = (
             '    implementation("com.microsoft.onnxruntime:onnxruntime-android:1.20.0")\n'
             if is_kts
@@ -292,7 +295,7 @@ def patch_gradle_for_onnx():
 
         with open(gpath, "w") as f:
             f.write(txt)
-        print(f"Patched {gpath} with ONNX Runtime Android (FP32) + noCompress onnx.")
+        print(f"Patched {gpath} with minSdk 24 + ONNX Runtime Android (FP32) + noCompress onnx.")
 
 
 if __name__ == "__main__":

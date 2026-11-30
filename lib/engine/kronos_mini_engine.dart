@@ -154,9 +154,14 @@ class KronosMiniEngine {
     unawaited(() async {
       try {
         await probeNativeBundle();
-        final window = spots.length > 128
-            ? spots.sublist(spots.length - 128)
+        const int fixedSeqLen = 64;
+        final rawWindow = spots.length > fixedSeqLen
+            ? spots.sublist(spots.length - fixedSeqLen)
             : spots;
+        final window = <OneMinEnrichedBar>[
+          for (int p = rawWindow.length; p < fixedSeqLen; p++) rawWindow.first,
+          ...rawWindow,
+        ];
         final ohlcvFlat = <double>[];
         final stampsFlat = <int>[];
         for (final b in window) {
