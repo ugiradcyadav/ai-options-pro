@@ -10,7 +10,7 @@ class ForeverDatabase {
   static final ForeverDatabase instance = ForeverDatabase._();
   ForeverDatabase._();
 
-  static const int _dbVersion = 5;
+  static const int _dbVersion = 6;
   static const String _dbFileName = 'ai_options_pro_forever.db';
   Database? _db;
 
@@ -31,10 +31,16 @@ class ForeverDatabase {
     await _createCoreTables(db);
     await _createRecordedChainTable(db);
     await _createOptionCandleDeltasTable(db);
+    await _createEvaluationHistoryTable(db);
+    await _createMlCalibrationStateTable(db);
   }
 
   Future<void> _onUpgrade(
       Database db, int oldVersion, int newVersion) async {
+    if (oldVersion < 6) {
+      await _createEvaluationHistoryTable(db);
+      await _createMlCalibrationStateTable(db);
+    }
     if (oldVersion < 5) {
       await _createOptionCandleDeltasTable(db);
     }
@@ -710,6 +716,174 @@ class ForeverDatabase {
     } catch (_err, _st) {
       AppErrorLogger.record('forever_db', _err, _st);
       return const [];
+    }
+  }
+
+  Future<void> _createEvaluationHistoryTable(Database db) async {
+    await db.execute('''
+      CREATE TABLE IF NOT EXISTS evaluation_history (
+        eval_id TEXT PRIMARY KEY,
+        timestamp_ms INTEGER NOT NULL,
+        ist_date TEXT NOT NULL,
+        index_name TEXT NOT NULL,
+        expiry TEXT NOT NULL,
+        strike INTEGER NOT NULL,
+        option_type TEXT NOT NULL,
+        symbol_token TEXT NOT NULL,
+        mode TEXT NOT NULL,
+        side TEXT NOT NULL,
+        quantity INTEGER NOT NULL,
+        entry_price REAL NOT NULL,
+        vwap_at_entry REAL,
+        ema6_at_entry REAL,
+        ema9_at_entry REAL,
+        delta_at_entry REAL,
+        kronos_bias TEXT,
+        kronos_confidence REAL,
+        sl_price REAL,
+        tp_price REAL,
+        trailing_step REAL,
+        exit_price REAL,
+        pnl_inr REAL,
+        outcome_status TEXT NOT NULL,
+        closed_at_ms INTEGER,
+        notes TEXT
+      )
+    ''');
+    await db.execute(
+      'CREATE INDEX IF NOT EXISTS idx_eval_hist_lookup ON evaluation_history(ist_date, index_name, timestamp_ms)',
+    );
+  }
+
+  Future<void> _createMlCalibrationStateTable(Database db) async {
+    await db.execute('''
+      CREATE TABLE IF NOT EXISTS ml_calibration_state (
+        state_key TEXT PRIMARY KEY,
+        payload_json TEXT NOT NULL,
+        updated_at_ms INTEGER NOT NULL
+      )
+    ''');
+  }
+
+  Future<void> upsertEvaluationHistory(DbRow row) async {
+    try {
+      final db = await database;
+      await db.insert(
+        'evaluation_history',
+        row,
+        conflictAlgorithm: ConflictAlgorithm.replace,
+      );
+    } catch (_err, _st) {
+      AppErrorLogger.record('forever_db', _err, _st);
+    }
+  }
+
+  Future<void> updateEvaluationOutcome({
+    required String evalId,
+    required double exitPrice,
+    required double pnlInr,
+    required String outcomeStatus,
+    required int closedAtMs,
+    String? notes,
+  }) async {
+    try {
+      final db = await database;
+      await db.update(
+        'evaluation_history',
+        {
+          'exit_price': exitPrice,
+          'pnl_inr': pnlInr,
+          'outcome_status': outcomeStatus,
+          'closed_at_ms': closedAtMs,
+          if (notes != null) 'notes': notes,
+        },
+        where: 'eval_id = ?',
+        whereArgs: [evalId],
+      );
+    } catch (_err, _st) {
+      AppErrorLogger.record('forever_db', _err, _st);
+    }
+  }
+
+  Future<List<DbRow>> loadEvaluationHistory({
+    String? indexName,
+    bool closedOnly = false,
+    int limit = 5000,
+  }) async {
+    try {
+      final db = await database;
+      final whereParts = <String>[];
+      final args = <Object?>[];
+      if (indexName != null && indexName.isNotEmpty) {
+        whereParts.add('index_name = ?');
+        args.add(indexName);
+      }
+      if (closedOnly) {
+        whereParts.add('outcome_status != ?');
+        args.add('OPEN');
+      }
+      return await db.query(
+        'evaluation_history',
+        where: whereParts.isEmpty ? null : whereParts.join(' AND '),
+        whereArgs: args.isEmpty ? null : args,
+        orderBy: 'timestamp_ms ASC',
+        limit: limit,
+      );
+    } catch (_err, _st) {
+      AppErrorLogger.record('forever_db', _err, _st);
+      return const [];
+    }
+  }
+
+  Future<int> getEvaluationHistoryCount({bool closedOnly = false}) async {
+    try {
+      final db = await database;
+      final res = closedOnly
+          ? await db.rawQuery('SELECT COUNT(*) AS cnt FROM evaluation_history WHERE outcome_status != ?', ['OPEN'])
+          : await db.rawQuery('SELECT COUNT(*) AS cnt FROM evaluation_history');
+      if (res.isEmpty) return 0;
+      return (res.first['cnt'] as num?)?.toInt() ?? 0;
+    } catch (_err, _st) {
+      AppErrorLogger.record('forever_db', _err, _st);
+      return 0;
+    }
+  }
+
+  Future<void> saveMlCalibrationState({
+    required String stateKey,
+    required String payloadJson,
+    required int updatedAtMs,
+  }) async {
+    try {
+      final db = await database;
+      await db.insert(
+        'ml_calibration_state',
+        {
+          'state_key': stateKey,
+          'payload_json': payloadJson,
+          'updated_at_ms': updatedAtMs,
+        },
+        conflictAlgorithm: ConflictAlgorithm.replace,
+      );
+    } catch (_err, _st) {
+      AppErrorLogger.record('forever_db', _err, _st);
+    }
+  }
+
+  Future<String?> loadMlCalibrationState(String stateKey) async {
+    try {
+      final db = await database;
+      final rows = await db.query(
+        'ml_calibration_state',
+        where: 'state_key = ?',
+        whereArgs: [stateKey],
+        limit: 1,
+      );
+      if (rows.isEmpty) return null;
+      return rows.first['payload_json']?.toString();
+    } catch (_err, _st) {
+      AppErrorLogger.record('forever_db', _err, _st);
+      return null;
     }
   }
 }

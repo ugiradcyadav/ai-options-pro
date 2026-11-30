@@ -6,6 +6,9 @@ import '../core/models.dart';
 import '../data/angel_smartapi_engine.dart';
 import '../data/angel_ws_streamer.dart';
 import '../data/forever_db.dart';
+import 'kronos_mini_engine.dart';
+import 'ml_calibration_store.dart';
+import 'option_vwap_ema_engine.dart';
 
 class ManagedBracketTrade {
   final String id;
@@ -79,7 +82,8 @@ class QuickPunchResult {
   });
 }
 
-/// Manages Quick Trade Popup execution (Angel One LIVE or PAPER) with physical SL, TP, and Auto Trailing SL.
+/// Manages Quick Trade Popup execution (Angel One LIVE or PAPER) with physical SL, TP, Auto Trailing SL,
+/// and permanent on-device evaluation_history logging.
 class LiveTradeBracketManager {
   static final LiveTradeBracketManager instance = LiveTradeBracketManager._();
   LiveTradeBracketManager._();
@@ -154,6 +158,7 @@ class LiveTradeBracketManager {
     required double targetPrice,
     required double trailingStepPts,
     required bool breakEvenEnabled,
+    double? deltaAtEntry,
   }) async {
     if (symbolToken.isEmpty || lots <= 0 || lotSize <= 0 || ltp <= 0) {
       return const QuickPunchResult(
@@ -275,6 +280,33 @@ class LiveTradeBracketManager {
             'QuickPunch $mode $orderType | SL:${slSnapped > 0 ? slSnapped.toStringAsFixed(2) : "OFF"} TP:${tpSnapped > 0 ? tpSnapped.toStringAsFixed(2) : "OFF"} Trail:${trailingStepPts > 0 ? trailingStepPts.toStringAsFixed(1) : "OFF"}',
         legacyUnverified: false,
       ));
+
+      final vwapSnap = OptionVwapEmaEngine.instance
+          .evaluate(symbolToken, ltp: execPrice, nowMs: nowMs);
+      final kronos = KronosMiniEngine.instance.latestFor(index);
+      await MlCalibrationStore.instance.recordEvaluationEntry(
+        evalId: bracket.id,
+        timestampMs: nowMs,
+        indexName: index.label,
+        expiry: expiry,
+        strike: strike,
+        optionType: optType,
+        symbolToken: symbolToken,
+        mode: mode,
+        side: side,
+        quantity: qty,
+        entryPrice: execPrice,
+        vwapAtEntry: vwapSnap.hasData ? vwapSnap.sessionVwap : null,
+        ema6AtEntry: vwapSnap.hasData ? vwapSnap.ema6 : null,
+        ema9AtEntry: vwapSnap.hasData ? vwapSnap.ema9 : null,
+        deltaAtEntry: deltaAtEntry,
+        kronosBias: kronos?.bias.label,
+        kronosConfidence: kronos?.confidencePct,
+        slPrice: slSnapped > 0 ? slSnapped : null,
+        tpPrice: tpSnapped > 0 ? tpSnapped : null,
+        trailingStep: trailingStepPts > 0 ? trailingStepPts : null,
+        notes: statusNote,
+      );
     } catch (_err, _st) {
       AppErrorLogger.record('live_trade_bracket_manager', _err, _st);
     }
@@ -307,7 +339,12 @@ class LiveTradeBracketManager {
               ? tick.ltp >= b.targetPrice
               : tick.ltp <= b.targetPrice);
       if (tpHit) {
-        unawaited(_closeBracket(b, tick.ltp, 'TARGET HIT @ ₹${tick.ltp.toStringAsFixed(2)}'));
+        unawaited(_closeBracket(
+          b,
+          tick.ltp,
+          'TARGET HIT @ ₹${tick.ltp.toStringAsFixed(2)}',
+          outcomeStatus: 'TP_HIT',
+        ));
         continue;
       }
 
@@ -318,7 +355,12 @@ class LiveTradeBracketManager {
               : tick.ltp >= b.currentSl);
       if (slHit) {
         if (b.mode == 'PAPER' || b.slOrderId.isEmpty) {
-          unawaited(_closeBracket(b, tick.ltp, 'SL HIT @ ₹${tick.ltp.toStringAsFixed(2)}'));
+          unawaited(_closeBracket(
+            b,
+            tick.ltp,
+            'SL HIT @ ₹${tick.ltp.toStringAsFixed(2)}',
+            outcomeStatus: 'SL_HIT',
+          ));
           continue;
         }
       }
@@ -365,14 +407,19 @@ class LiveTradeBracketManager {
   Future<void> closeBracketManually(String bracketId) async {
     for (final b in _brackets) {
       if (b.id == bracketId && !b.isClosed) {
-        await _closeBracket(b, b.lastLtp, 'MANUAL EXIT');
+        await _closeBracket(b, b.lastLtp, 'MANUAL EXIT',
+            outcomeStatus: 'MANUAL_EXIT');
         break;
       }
     }
   }
 
   Future<void> _closeBracket(
-      ManagedBracketTrade b, double exitPrice, String reason) async {
+    ManagedBracketTrade b,
+    double exitPrice,
+    String reason, {
+    String outcomeStatus = 'MANUAL_EXIT',
+  }) async {
     if (b.isClosed || _exitingIds.contains(b.id)) return;
     _exitingIds.add(b.id);
     try {
@@ -398,6 +445,11 @@ class LiveTradeBracketManager {
       versionNotifier.value++;
 
       final nowMs = DateTime.now().millisecondsSinceEpoch;
+      final pnl = (b.side == 'BUY'
+              ? (exitPrice - b.entryPrice)
+              : (b.entryPrice - exitPrice)) *
+          b.quantity;
+
       await ForeverDatabase.instance.saveOrder(TradeOrder(
         orderId: 'EXIT_${b.id}_$nowMs',
         clientCorrelationId: 'EXIT_${b.id}',
@@ -418,6 +470,15 @@ class LiveTradeBracketManager {
         reason: reason,
         legacyUnverified: false,
       ));
+
+      await MlCalibrationStore.instance.recordEvaluationExit(
+        evalId: b.id,
+        exitPrice: exitPrice,
+        pnlInr: double.parse(pnl.toStringAsFixed(2)),
+        outcomeStatus: outcomeStatus,
+        closedAtMs: nowMs,
+        notes: reason,
+      );
     } catch (_err, _st) {
       AppErrorLogger.record('live_trade_bracket_manager', _err, _st);
     } finally {

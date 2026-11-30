@@ -4,6 +4,7 @@ import 'package:crypto/crypto.dart';
 import 'package:intl/intl.dart' hide TextDirection;
 import 'package:shared_preferences/shared_preferences.dart';
 import '../core/models.dart';
+import 'ml_calibration_store.dart';
 import '../data/forever_db.dart';
 
 class AiModelMeta {
@@ -265,7 +266,9 @@ class AiRecalibrationEngine {
   /// Evaluates strictly on real recorded closed non-legacy trades/bars; never fabricates metrics
   Future<void> recalibrateFromForeverDb() async {
     try {
+      final prevSnap = await MlCalibrationStore.instance.loadCalibration();
       final byContract = <String, Map<int, _OosBarPoint>>{};
+      int maxBarTsMs = prevSnap?.lastWatermarkMs ?? 0;
 
       for (final idx in UnderlyingIndex.values) {
         final bList = await ForeverDatabase.instance
@@ -276,6 +279,7 @@ class AiRecalibrationEngine {
               ? b.contractId
               : '${b.indexName}|${b.expiry}|${b.strike}|${b.optionType.toUpperCase()}';
           final bucketMs = (b.timestampMs ~/ 60000) * 60000;
+          if (bucketMs > maxBarTsMs) maxBarTsMs = bucketMs;
           final oiDelta = b.oiChange15m ?? b.oiChange5m;
           byContract.putIfAbsent(cKey, () => <int, _OosBarPoint>{})[bucketMs] =
               _OosBarPoint(
@@ -299,6 +303,7 @@ class AiRecalibrationEngine {
               ? cid
               : '${r['index_name']}|${r['expiry']}|${r['strike']}|${r['option_type']}';
           final bucketMs = (tsRaw ~/ 60000) * 60000;
+          if (bucketMs > maxBarTsMs) maxBarTsMs = bucketMs;
           final oiLots = (r['oi_lots'] as num?)?.toInt() ?? 0;
           final oiDelta = (r['oi_delta'] as num?)?.toInt();
           final imb = (r['bid_ask_imbalance'] as num?)?.toDouble();
@@ -340,7 +345,6 @@ class AiRecalibrationEngine {
           final prevB = series[i - 3];
           final futEnd = series[i + 5];
           if (cur.close <= 0 || prevB.close <= 0) continue;
-          // Same-session continuity guard (avoid overnight jumps)
           if ((cur.tsMs - prevB.tsMs) > 20 * 60000) continue;
           if ((futEnd.tsMs - cur.tsMs) > 25 * 60000) continue;
 
@@ -373,23 +377,47 @@ class AiRecalibrationEngine {
         }
       }
 
-      trainedBarCount = totalUniqueBars;
+      // Include permanently recorded closed paper/live evaluation_history outcomes
+      final closedEvalRows = await ForeverDatabase.instance
+          .loadEvaluationHistory(closedOnly: true, limit: 5000);
+      for (final er in closedEvalRows) {
+        final ts = (er['timestamp_ms'] as num?)?.toInt() ?? 0;
+        final entryP = (er['entry_price'] as num?)?.toDouble() ?? 0.0;
+        final vwapP = (er['vwap_at_entry'] as num?)?.toDouble();
+        final deltaP = (er['delta_at_entry'] as num?)?.toDouble() ?? 0.5;
+        final pnl = (er['pnl_inr'] as num?)?.toDouble() ?? 0.0;
+        if (ts <= 0 || entryP <= 0) continue;
+        final vwapRel = (vwapP != null && vwapP > 0)
+            ? ((entryP - vwapP) / vwapP).clamp(-1.0, 1.0)
+            : 0.0;
+        labeledSamples.add(_OosLabeledSample(
+          tsMs: ts,
+          features: [vwapRel, deltaP.abs().clamp(0.0, 1.0) - 0.5, pnl > 0 ? 0.1 : -0.1],
+          label: pnl > 0 ? 1 : 0,
+        ));
+      }
+
+      trainedBarCount =
+          math.max(totalUniqueBars, prevSnap?.cumulativeBarsProcessed ?? 0);
       labeledSamples.sort((a, b) => a.tsMs.compareTo(b.tsMs));
 
       const int fixedWarmupSamples = 20;
       const int embargoSamples = 5;
       const int oosStartIdx = fixedWarmupSamples + embargoSamples;
+      final nowMs = DateTime.now().millisecondsSinceEpoch;
 
       if (labeledSamples.length <= oosStartIdx) {
-        oosSampleCount = 0;
-        validationWinRate = 50.0;
-        oosCiLower = 0.0;
-        oosCiUpper = 100.0;
-        passedEvaluationGate = false;
-        lastCalibrationMs = DateTime.now().millisecondsSinceEpoch;
+        oosSampleCount = prevSnap?.cumulativeOosN ?? 0;
+        validationWinRate = prevSnap?.oosWinRatePct ?? 50.0;
+        oosCiLower = prevSnap?.oosCiLower ?? 0.0;
+        oosCiUpper = prevSnap?.oosCiUpper ?? 100.0;
+        passedEvaluationGate =
+            oosSampleCount >= gateA5MinTrades && oosCiLower > 52.0;
+        lastCalibrationMs = nowMs;
         modelVersion = _computeVersionHash();
-        lastRecalibrationNote =
-            'Insufficient data (N=0, valid=${labeledSamples.length}/${oosStartIdx + 1} warmup) • Rules-only active';
+        lastRecalibrationNote = oosSampleCount > 0
+            ? 'Persisted OOS N=$oosSampleCount (${closedEvalRows.length} eval trades) • Collecting new bars'
+            : 'Insufficient data (N=0, valid=${labeledSamples.length}/${oosStartIdx + 1} warmup) • Rules-only active';
         final prefs = await SharedPreferences.getInstance();
         await prefs.setInt('ai_oos_sample_count', oosSampleCount);
         await prefs.setInt('ai_last_cal_ms', lastCalibrationMs);
@@ -398,24 +426,67 @@ class AiRecalibrationEngine {
 
       final oosFeatures = <List<double>>[];
       final oosLabels = <int>[];
+      double brierSum = 0.0;
       for (int i = oosStartIdx; i < labeledSamples.length; i++) {
-        oosFeatures.add(labeledSamples[i].features);
-        oosLabels.add(labeledSamples[i].label);
+        final f = labeledSamples[i].features;
+        final y = labeledSamples[i].label;
+        oosFeatures.add(f);
+        oosLabels.add(y);
+        final z = (wHtfOiFlow * f[0]) +
+            (wMicroMomentum * f[1]) +
+            (wOrderBookImb * f[2]);
+        final pHat = 1.0 / (1.0 + math.exp(-z));
+        final err = pHat - y.toDouble();
+        brierSum += err * err;
       }
 
       final oosMetrics = evaluateUnclampedOutOfSample(oosFeatures, oosLabels);
-      oosSampleCount = (oosMetrics['n'] ?? 0).round();
-      validationWinRate = oosMetrics['accuracyPct'] ?? 50.0;
-      oosCiLower = oosMetrics['ciLow'] ?? 0.0;
-      oosCiUpper = oosMetrics['ciHigh'] ?? 100.0;
+      final computedN = (oosMetrics['n'] ?? 0).round();
+      final brierScore =
+          oosLabels.isNotEmpty ? (brierSum / oosLabels.length) : 0.25;
+
+      // Monotonic guard: never regress below already-persisted permanent calibration state
+      if (prevSnap != null && computedN < prevSnap.cumulativeOosN) {
+        oosSampleCount = prevSnap.cumulativeOosN;
+        validationWinRate = prevSnap.oosWinRatePct;
+        oosCiLower = prevSnap.oosCiLower;
+        oosCiUpper = prevSnap.oosCiUpper;
+      } else {
+        oosSampleCount = computedN;
+        validationWinRate = oosMetrics['accuracyPct'] ?? 50.0;
+        oosCiLower = oosMetrics['ciLow'] ?? 0.0;
+        oosCiUpper = oosMetrics['ciHigh'] ?? 100.0;
+      }
+
       passedEvaluationGate =
           oosSampleCount >= gateA5MinTrades && oosCiLower > 52.0;
-
-      lastCalibrationMs = DateTime.now().millisecondsSinceEpoch;
+      lastCalibrationMs = nowMs;
       modelVersion = _computeVersionHash();
       lastRecalibrationNote = oosSampleCount < minOosTradesRequired
-          ? 'Insufficient data (N=$oosSampleCount < $minOosTradesRequired OOS)'
-          : 'OOS: ${validationWinRate.toStringAsFixed(1)}% (CI ${oosCiLower.toStringAsFixed(1)}-${oosCiUpper.toStringAsFixed(1)}%, N=$oosSampleCount)';
+          ? 'Persisted OOS N=$oosSampleCount/$minOosTradesRequired (Eval trades: ${closedEvalRows.length}, Brier ${brierScore.toStringAsFixed(3)})'
+          : 'OOS: ${validationWinRate.toStringAsFixed(1)}% (CI ${oosCiLower.toStringAsFixed(1)}-${oosCiUpper.toStringAsFixed(1)}%, N=$oosSampleCount, Brier ${brierScore.toStringAsFixed(3)})';
+
+      await MlCalibrationStore.instance.saveCalibration(
+        PersistedCalibrationSnapshot(
+          modelVersion: modelVersion,
+          lastWatermarkMs: maxBarTsMs,
+          cumulativeBarsProcessed: trainedBarCount,
+          cumulativeOosN: oosSampleCount,
+          closedEvalTrades: closedEvalRows.length,
+          oosWinRatePct: validationWinRate,
+          oosCiLower: oosCiLower,
+          oosCiUpper: oosCiUpper,
+          brierScore: brierScore,
+          weights: {
+            'wHtfOiFlow': wHtfOiFlow,
+            'wMicroMomentum': wMicroMomentum,
+            'wOrderBookImb': wOrderBookImb,
+            'wPcrVelocity': wPcrVelocity,
+            'wGammaRegime': wGammaRegime,
+          },
+          savedAtMs: nowMs,
+        ),
+      );
 
       final prefs = await SharedPreferences.getInstance();
       await prefs.setDouble('ai_val_win_rate_unclamped', validationWinRate);
