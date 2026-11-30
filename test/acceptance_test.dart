@@ -164,6 +164,8 @@ void main() {
             high: p + step.abs() * 0.6,
             low: p - step.abs() * 0.6,
             close: p,
+          delta: 0.0,
+          delta: 0.0,
             intervalVolume: 0,
             absoluteOi: 0,
             delta: 1,
@@ -891,6 +893,8 @@ void main() {
           high: p + 8.0,
           low: p - 4.0,
           close: p,
+          delta: 0.0,
+          delta: 0.0,
           intervalVolume: 1000,
           absoluteOi: 0,
         ));
