@@ -12,7 +12,6 @@ KRONOS_REPO_DIR = "/tmp/Kronos_upstream"
 
 
 def ensure_python_deps():
-    # Fast CPU-only PyTorch (~180MB vs ~2.5GB CUDA) + ONNX + ORT verification
     subprocess.run(
         [
             sys.executable,
@@ -39,6 +38,9 @@ def ensure_python_deps():
             "huggingface_hub",
             "einops",
             "numpy",
+            "pandas",
+            "tqdm",
+            "scipy",
         ],
         check=True,
     )
@@ -80,8 +82,37 @@ def export_kronos_mini_fp32_onnx():
 
     dummy_ohlcv = torch.zeros((1, 32, 6), dtype=torch.float32)
     dummy_stamps = torch.zeros((1, 32, 5), dtype=torch.int64)
+    dummy_stamps[:, :, 3] = 1  # day 1..31
+    dummy_stamps[:, :, 4] = 1  # month 1..12
 
-    class KronosMiniEncodeDecodeExport(nn.Module):
+    class KronosMiniAutoregExport(nn.Module):
+        def __init__(self, tok: nn.Module, pred: nn.Module, pass_stamp: bool):
+            super().__init__()
+            self.tok = tok
+            self.pred = pred
+            self.pass_stamp = pass_stamp
+
+        def forward(self, ohlcv: torch.Tensor, stamps: torch.Tensor) -> torch.Tensor:
+            tokens = self.tok.encode(ohlcv, half=True)
+            s1, s2 = tokens[0], tokens[1]
+            if hasattr(self.pred, "decode_s1") and hasattr(self.pred, "decode_s2"):
+                if self.pass_stamp:
+                    s1_logits, context = self.pred.decode_s1(s1, s2, stamp=stamps)
+                else:
+                    s1_logits, context = self.pred.decode_s1(s1, s2)
+                next_s1 = torch.argmax(s1_logits[:, -1:, :], dim=-1)
+                s2_logits = self.pred.decode_s2(context, next_s1)
+                next_s2 = torch.argmax(s2_logits[:, -1:, :], dim=-1)
+            else:
+                if self.pass_stamp:
+                    s1_logits, s2_logits = self.pred(s1, s2, stamps)
+                else:
+                    s1_logits, s2_logits = self.pred(s1, s2)
+                next_s1 = torch.argmax(s1_logits[:, -1:, :], dim=-1)
+                next_s2 = torch.argmax(s2_logits[:, -1:, :], dim=-1)
+            return self.tok.decode([next_s1, next_s2], half=True)
+
+    class KronosMiniForwardExport(nn.Module):
         def __init__(self, tok: nn.Module, pred: nn.Module, pass_stamp: bool):
             super().__init__()
             self.tok = tok
@@ -99,41 +130,13 @@ def export_kronos_mini_fp32_onnx():
             next_s2 = torch.argmax(s2_logits[:, -1:, :], dim=-1)
             return self.tok.decode([next_s1, next_s2], half=True)
 
-    class KronosMiniDirectQuantExport(nn.Module):
-        def __init__(self, tok: nn.Module, pred: nn.Module, pass_stamp: bool):
-            super().__init__()
-            self.tok = tok
-            self.pred = pred
-            self.pass_stamp = pass_stamp
-
-        def forward(self, ohlcv: torch.Tensor, stamps: torch.Tensor) -> torch.Tensor:
-            z = self.tok.embed(ohlcv)
-            for block in self.tok.encoder:
-                z = block(z)
-            _, _, indices = self.tok.quantize(z)
-            if isinstance(indices, (tuple, list)):
-                s1, s2 = indices[0], indices[1]
-            else:
-                s1 = indices[..., 0]
-                s2 = indices[..., 1]
-            if self.pass_stamp:
-                s1_logits, s2_logits = self.pred(s1, s2, stamps)
-            else:
-                s1_logits, s2_logits = self.pred(s1, s2)
-            next_s1 = torch.argmax(s1_logits[:, -1:, :], dim=-1)
-            next_s2 = torch.argmax(s2_logits[:, -1:, :], dim=-1)
-            dec_in = self.tok.indices_to_bits((next_s1, next_s2))
-            for block in self.tok.decoder:
-                dec_in = block(dec_in)
-            return self.tok.head(dec_in)
-
     export_mod = None
     last_err = None
     candidates = [
-        ("encode/decode + stamp", KronosMiniEncodeDecodeExport(tokenizer, model, True)),
-        ("encode/decode no-stamp", KronosMiniEncodeDecodeExport(tokenizer, model, False)),
-        ("direct quantize + stamp", KronosMiniDirectQuantExport(tokenizer, model, True)),
-        ("direct quantize no-stamp", KronosMiniDirectQuantExport(tokenizer, model, False)),
+        ("autoreg decode_s1/s2 + stamp", KronosMiniAutoregExport(tokenizer, model, True)),
+        ("autoreg decode_s1/s2 no-stamp", KronosMiniAutoregExport(tokenizer, model, False)),
+        ("forward + stamp", KronosMiniForwardExport(tokenizer, model, True)),
+        ("forward no-stamp", KronosMiniForwardExport(tokenizer, model, False)),
     ]
 
     with torch.no_grad():
@@ -175,11 +178,14 @@ def export_kronos_mini_fp32_onnx():
     # Smoke-test exported FP32 ONNX model directly with ONNX Runtime (verify dynamic seq_len=16 & 48)
     sess = ort.InferenceSession(ONNX_PATH, providers=["CPUExecutionProvider"])
     for seq in (16, 48):
+        stamps_np = np.zeros((1, seq, 5), dtype=np.int64)
+        stamps_np[:, :, 3] = 1
+        stamps_np[:, :, 4] = 1
         out = sess.run(
             None,
             {
                 "ohlcv": np.zeros((1, seq, 6), dtype=np.float32),
-                "stamps": np.zeros((1, seq, 5), dtype=np.int64),
+                "stamps": stamps_np,
             },
         )
         assert out[0].shape[-1] >= 4, f"Unexpected ORT output shape: {out[0].shape}"
