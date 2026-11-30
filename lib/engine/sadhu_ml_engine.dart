@@ -294,6 +294,21 @@ class SadhuMlEngine {
   }
 
   Future<void> saveModelToDisk() async {
+    try {
+      await ForeverDatabase.instance.saveMlCalibrationState(
+        stateKey: 'sadhu_ml_stumps_v1',
+        payloadJson: jsonEncode({
+          'trained': lastReport.trained,
+          'trainSamples': lastReport.trainSamples,
+          'trainedAtIso': lastReport.trainedAtIso,
+          'stumpCount': _stumps.length,
+          'precision': 'FP64',
+        }),
+        updatedAtMs: DateTime.now().millisecondsSinceEpoch,
+      );
+    } catch (_err, _st) {
+      AppErrorLogger.record('sadhu_ml_engine', _err, _st);
+    }
     if (!isTrained) return;
     try {
       final dir = await getApplicationDocumentsDirectory();

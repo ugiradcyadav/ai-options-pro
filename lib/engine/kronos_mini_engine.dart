@@ -1,4 +1,7 @@
+import 'dart:async';
 import 'dart:math' as math;
+import 'package:flutter/services.dart';
+import '../core/app_error_logger.dart';
 import '../core/models.dart';
 import 'option_vwap_ema_engine.dart';
 
@@ -32,6 +35,28 @@ enum KronosMiniBias {
   }
 }
 
+class KronosNativeForecast {
+  final int timestampMs;
+  final double refClose;
+  final double predOpen;
+  final double predHigh;
+  final double predLow;
+  final double predClose;
+  final double expectedMovePct;
+  final String precision;
+
+  const KronosNativeForecast({
+    required this.timestampMs,
+    required this.refClose,
+    required this.predOpen,
+    required this.predHigh,
+    required this.predLow,
+    required this.predClose,
+    required this.expectedMovePct,
+    required this.precision,
+  });
+}
+
 class KronosMiniVerdict {
   final UnderlyingIndex index;
   final int timestampMs;
@@ -41,9 +66,12 @@ class KronosMiniVerdict {
   final double volExpansionScore;
   final double flowAlignmentScore;
   final bool vwapEmaAligned;
+  final bool nativeOnnxActive;
+  final String modelBadge;
   final String regimeTag;
   final String summaryLine;
   final List<String> diagnostics;
+  final KronosNativeForecast? nativeForecast;
 
   const KronosMiniVerdict({
     required this.index,
@@ -54,9 +82,12 @@ class KronosMiniVerdict {
     required this.volExpansionScore,
     required this.flowAlignmentScore,
     required this.vwapEmaAligned,
+    required this.nativeOnnxActive,
+    required this.modelBadge,
     required this.regimeTag,
     required this.summaryLine,
     required this.diagnostics,
+    this.nativeForecast,
   });
 
   KronosJson toJson() => {
@@ -68,19 +99,114 @@ class KronosMiniVerdict {
         'vol_expansion_score': volExpansionScore,
         'flow_alignment_score': flowAlignmentScore,
         'vwap_ema_aligned': vwapEmaAligned,
+        'native_onnx_active': nativeOnnxActive,
+        'model_badge': modelBadge,
         'regime_tag': regimeTag,
       };
 }
 
-/// Lightweight on-device Kronos Mini directional & volatility-expansion engine (FP64/double precision).
+/// Real bundled NeoQuasar/Kronos-mini (4.1M params + Kronos-Tokenizer-2k, FP32 ONNX) + FP64 microstructure fusion.
 /// Acts strictly as confluence/context — never overrides hard Session VWAP + 6/9 EMA or Risk gates.
 class KronosMiniEngine {
   static final KronosMiniEngine instance = KronosMiniEngine._();
   KronosMiniEngine._();
 
+  static const MethodChannel _channel =
+      MethodChannel('com.sadhuai.trading/kronos_mini');
+
   final Map<UnderlyingIndex, KronosMiniVerdict> _latestByIndex = {};
+  final Map<UnderlyingIndex, KronosNativeForecast> _nativeCacheByIndex = {};
+  final Map<UnderlyingIndex, int> _lastNativeInferMs = {};
+  final Set<UnderlyingIndex> _inferring = {};
+
+  bool _checkedNativeBundle = false;
+  bool isNativeBundlePresent = false;
+  String bundledMetaSummary = 'NeoQuasar/Kronos-mini (FP32 ONNX)';
 
   KronosMiniVerdict? latestFor(UnderlyingIndex index) => _latestByIndex[index];
+
+  Future<void> probeNativeBundle() async {
+    if (_checkedNativeBundle) return;
+    _checkedNativeBundle = true;
+    try {
+      final res = await _channel.invokeMapMethod<String, dynamic>('info');
+      if (res != null && res['bundled'] == true) {
+        isNativeBundlePresent = true;
+        final prec = (res['precision'] ?? 'FP32').toString();
+        bundledMetaSummary = 'NeoQuasar/Kronos-mini 4.1M ($prec ONNX)';
+      }
+    } catch (_err, _st) {
+      AppErrorLogger.record('kronos_mini_engine', _err, _st);
+    }
+  }
+
+  void _triggerAsyncNativeInference({
+    required UnderlyingIndex index,
+    required List<OneMinEnrichedBar> spots,
+    required int nowMs,
+  }) {
+    if (spots.length < 16) return;
+    final lastMs = _lastNativeInferMs[index] ?? 0;
+    if ((nowMs - lastMs) < 15000 || _inferring.contains(index)) return;
+    _lastNativeInferMs[index] = nowMs;
+    _inferring.add(index);
+
+    unawaited(() async {
+      try {
+        await probeNativeBundle();
+        final window = spots.length > 128
+            ? spots.sublist(spots.length - 128)
+            : spots;
+        final ohlcvFlat = <double>[];
+        final stampsFlat = <int>[];
+        for (final b in window) {
+          final vol = b.intervalVolume.toDouble();
+          final amt = b.close * vol;
+          ohlcvFlat.addAll([b.open, b.high, b.low, b.close, vol, amt]);
+          final ist = DateTime.fromMillisecondsSinceEpoch(b.timestampMs, isUtc: true)
+              .add(const Duration(hours: 5, minutes: 30));
+          stampsFlat.addAll([
+            ist.minute,
+            ist.hour,
+            ist.weekday - 1,
+            ist.day,
+            ist.month,
+          ]);
+        }
+
+        final pred = await _channel.invokeMapMethod<String, dynamic>('predict', {
+          'ohlcv': ohlcvFlat,
+          'stamps': stampsFlat,
+          'seqLen': window.length,
+        });
+        if (pred != null) {
+          isNativeBundlePresent = true;
+          final refClose = window.last.close;
+          final pClose = (pred['close'] as num?)?.toDouble() ?? refClose;
+          final pOpen = (pred['open'] as num?)?.toDouble() ?? refClose;
+          final pHigh = (pred['high'] as num?)?.toDouble() ?? pClose;
+          final pLow = (pred['low'] as num?)?.toDouble() ?? pClose;
+          final movePct = refClose > 0
+              ? ((pClose - refClose) / refClose) * 100.0
+              : 0.0;
+          _nativeCacheByIndex[index] = KronosNativeForecast(
+            timestampMs: DateTime.now().millisecondsSinceEpoch,
+            refClose: refClose,
+            predOpen: pOpen,
+            predHigh: pHigh,
+            predLow: pLow,
+            predClose: pClose,
+            expectedMovePct: double.parse(movePct.toStringAsFixed(4)),
+            precision: (pred['precision'] ?? 'FP32').toString(),
+          );
+        }
+      } catch (_err, _st) {
+        AppErrorLogger.record('kronos_mini_engine', _err, _st);
+      } finally {
+        _inferring.remove(index);
+      }
+    }());
+  }
 
   KronosMiniVerdict evaluate({
     required UnderlyingIndex index,
@@ -93,13 +219,17 @@ class KronosMiniEngine {
   }) {
     final ts = nowMs ?? DateTime.now().millisecondsSinceEpoch;
 
-    // 1. Extract chronological real 1m SPOT bars
     final spots = recentSpotBars
         .where((b) => b.optionType.toUpperCase() == 'SPOT' && b.close > 0)
         .toList()
       ..sort((a, b) => a.timestampMs.compareTo(b.timestampMs));
 
-    // 2. Fast EMA(5) vs EMA(13) directional trend score in [-1, 1]
+    _triggerAsyncNativeInference(index: index, spots: spots, nowMs: ts);
+    final cachedNative = _nativeCacheByIndex[index];
+    final hasFreshNative =
+        cachedNative != null && (ts - cachedNative.timestampMs) <= 120000;
+
+    // 1. Fast FP64 EMA(5) vs EMA(13) directional trend score
     double trendScore = 0.0;
     double volExpansionScore = 0.5;
     if (spots.length >= 4) {
@@ -115,10 +245,11 @@ class KronosMiniEngine {
       final refSpot = spot > 0 ? spot : spots.last.close;
       final spreadBps = ((ema5 - ema13) / math.max(1.0, refSpot)) * 10000.0;
       final prevClose = spots[math.max(0, spots.length - 4)].close;
-      final momBps = ((refSpot - prevClose) / math.max(1.0, prevClose)) * 10000.0;
-      trendScore = ((spreadBps * 0.65 + momBps * 0.35) / 18.0).clamp(-1.0, 1.0);
+      final momBps =
+          ((refSpot - prevClose) / math.max(1.0, prevClose)) * 10000.0;
+      trendScore =
+          ((spreadBps * 0.65 + momBps * 0.35) / 18.0).clamp(-1.0, 1.0);
 
-      // 3. Volatility expansion ratio (recent 3 bars range vs baseline 10 bars range)
       final startRecent = math.max(0, spots.length - 3);
       double recentRange = 0.0;
       for (int i = startRecent; i < spots.length; i++) {
@@ -139,7 +270,13 @@ class KronosMiniEngine {
       }
     }
 
-    // 4. Option-chain microstructure confluence (ATM +/- 3 order book imbalance + OI flow + PCR)
+    // 2. Blend real bundled Kronos-mini FP32 ONNX forecast when active
+    double nativeScore = 0.0;
+    if (hasFreshNative) {
+      nativeScore = (cachedNative.expectedMovePct / 0.12).clamp(-1.0, 1.0);
+    }
+
+    // 3. Option-chain microstructure confluence
     double flowScore = 0.0;
     double pcr = 1.0;
     if (chainRows.isNotEmpty) {
@@ -169,14 +306,17 @@ class KronosMiniEngine {
       final oiDenom = math.max(1000.0, (ceOi + peOi) * 0.02);
       final oiNorm = (netOiFlow / oiDenom).clamp(-1.0, 1.0);
       final imbNorm = imbCnt > 0 ? (imbSum / imbCnt).clamp(-1.0, 1.0) : 0.0;
-      flowScore = (pcrNorm * 0.35 + oiNorm * 0.45 + imbNorm * 0.20).clamp(-1.0, 1.0);
+      flowScore =
+          (pcrNorm * 0.35 + oiNorm * 0.45 + imbNorm * 0.20).clamp(-1.0, 1.0);
     }
 
-    // 5. Combined FP64 directional projection
-    final combined = (trendScore * 0.55) + (flowScore * 0.45);
+    final combined = hasFreshNative
+        ? (nativeScore * 0.45) + (trendScore * 0.30) + (flowScore * 0.25)
+        : (trendScore * 0.55) + (flowScore * 0.45);
     final expansionBoost = 0.75 + (volExpansionScore * 0.35);
     final rawStrength = (combined.abs() * expansionBoost).clamp(0.0, 1.0);
-    final confidencePct = double.parse((50.0 + rawStrength * 46.0).clamp(50.0, 96.0).toStringAsFixed(1));
+    final confidencePct = double.parse(
+        (50.0 + rawStrength * 46.0).clamp(50.0, 96.0).toStringAsFixed(1));
 
     final KronosMiniBias bias;
     if (combined >= 0.16 && volExpansionScore >= 0.25) {
@@ -198,24 +338,34 @@ class KronosMiniEngine {
       regimeTag = 'BALANCED_FLOW';
     }
 
-    // 6. Hard VWAP + 6/9 EMA guardrail check
     bool vwapAligned = true;
     String guardNote = 'VWAP/EMA guardrail active';
     if (optionVwapEma != null && optionVwapEma.hasData) {
       vwapAligned = optionVwapEma.isValidEntry;
       if (!vwapAligned) {
-        guardNote = 'GUARDRAIL: Premium below VWAP/EMA (Kronos cannot override)';
+        guardNote = 'GUARDRAIL: Below VWAP/EMA (Kronos cannot override)';
       } else if (evaluatingCall != null) {
-        final dirMatches = (evaluatingCall && bias == KronosMiniBias.bullish) ||
-            (!evaluatingCall && bias == KronosMiniBias.bearish);
+        final dirMatches =
+            (evaluatingCall && bias == KronosMiniBias.bullish) ||
+                (!evaluatingCall && bias == KronosMiniBias.bearish);
         guardNote = dirMatches
             ? 'ALIGNED with ${evaluatingCall ? "BUY CE" : "BUY PE"} + Session VWAP'
             : 'CAUTION: Kronos ${bias.shortLabel} vs ${evaluatingCall ? "CE" : "PE"}';
       }
     }
 
+    final badge = hasFreshNative
+        ? 'KRONOS-MINI 4.1M (FP32 ONNX)'
+        : (isNativeBundlePresent
+            ? 'KRONOS-MINI FP32 (WARMING ${spots.length}/16m)'
+            : 'KRONOS-MINI FP64');
+
+    final nativeStr = hasFreshNative
+        ? ' • ONNX Δ ${cachedNative.expectedMovePct >= 0 ? "+" : ""}${cachedNative.expectedMovePct.toStringAsFixed(2)}%'
+        : '';
+
     final summary =
-        '[KRONOS MINI] ${bias.shortLabel} (${confidencePct.toStringAsFixed(0)}%) • $regimeTag • Trend ${(trendScore * 100).toStringAsFixed(0)} | Flow ${(flowScore * 100).toStringAsFixed(0)} | $guardNote';
+        '[$badge] ${bias.shortLabel} (${confidencePct.toStringAsFixed(0)}%) • $regimeTag$nativeStr | $guardNote';
 
     final verdict = KronosMiniVerdict(
       index: index,
@@ -226,12 +376,17 @@ class KronosMiniEngine {
       volExpansionScore: double.parse(volExpansionScore.toStringAsFixed(4)),
       flowAlignmentScore: double.parse(flowScore.toStringAsFixed(4)),
       vwapEmaAligned: vwapAligned,
+      nativeOnnxActive: hasFreshNative,
+      modelBadge: badge,
       regimeTag: regimeTag,
       summaryLine: summary,
+      nativeForecast: cachedNative,
       diagnostics: [
+        'Engine: $badge',
         'Bias: ${bias.label} (${confidencePct.toStringAsFixed(1)}%) • Regime: $regimeTag',
-        'Spot EMA5/13 Trend: ${(trendScore * 100).toStringAsFixed(1)}% • Vol Expansion: ${(volExpansionScore * 100).toStringAsFixed(0)}%',
-        'Chain Microstructure Flow: ${(flowScore * 100).toStringAsFixed(1)}% • PCR ${pcr.toStringAsFixed(2)}',
+        if (hasFreshNative)
+          'Kronos-Mini Next-1m Projection: Close ${cachedNative.predClose.toStringAsFixed(1)} (${cachedNative.expectedMovePct >= 0 ? "+" : ""}${cachedNative.expectedMovePct.toStringAsFixed(3)}%)',
+        'Spot EMA5/13 Trend: ${(trendScore * 100).toStringAsFixed(1)}% • Chain Flow: ${(flowScore * 100).toStringAsFixed(1)}% • PCR ${pcr.toStringAsFixed(2)}',
         guardNote,
       ],
     );

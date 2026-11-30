@@ -3,6 +3,7 @@ import '../core/models.dart';
 import '../data/strike_selector.dart';
 import 'math_greeks.dart';
 import 'buyer_strike_expiry_engine.dart';
+import 'kronos_mini_engine.dart';
 import 'option_vwap_ema_engine.dart';
 import 'regime_engine.dart';
 import 'risk_engine.dart';
@@ -359,13 +360,22 @@ class MtfStrategyEngine {
       ltp: entryPrem,
       nowMs: nowMs,
     );
+    final kronosVerdict = KronosMiniEngine.instance.evaluate(
+      index: index,
+      spot: spot,
+      recentSpotBars: recentSpotBars,
+      chainRows: chainRows,
+      optionVwapEma: vwapCheck,
+      evaluatingCall: isCall,
+      nowMs: nowMs,
+    );
     if (vwapCheck.hasData && !vwapCheck.isValidEntry) {
       return _noTrade(
         index,
         expiry,
         nowMs,
         'BLOCKED: ${vwapCheck.crossoverLabel} (LTP ₹${entryPrem.toStringAsFixed(2)} vs VWAP ₹${vwapCheck.sessionVwap.toStringAsFixed(2)})',
-        extraReasons: [vwapCheck.summaryLine],
+        extraReasons: [vwapCheck.summaryLine, kronosVerdict.summaryLine],
       );
     }
 
@@ -449,6 +459,7 @@ class MtfStrategyEngine {
     final whyReasons = <String>[
       if (isDirectVwapCross) '[WHY DIRECT ENTRY] Fresh 6/9 EMA crossed above Session VWAP (09:15 IST)',
       vwapCheck.summaryLine,
+      kronosVerdict.summaryLine,
       '[WHY DIRECTION] $dirWord alignment: PCR ${pcr.toStringAsFixed(2)} • ${settings.lookbackMinutes}m ΔOI $netOiFlowLots lots • Spot Mom ${(signedSpotMom * 100).toStringAsFixed(2)}%',
       '[WHY REGIME] ${regime.regimeLabel} (${regime.summaryNote})',
       '[WHY EXPIRY] ${expiryAssess.reason}',

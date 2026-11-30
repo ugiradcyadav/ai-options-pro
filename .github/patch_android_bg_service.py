@@ -112,6 +112,170 @@ class LiveFeedForegroundService : Service() {{
 with open(os.path.join(pkg_dir, "LiveFeedForegroundService.kt"), "w") as f:
     f.write(service_kt)
 
+kronos_runner_kt = f"""package {pkg}
+
+import ai.onnxruntime.OnnxTensor
+import ai.onnxruntime.OrtEnvironment
+import ai.onnxruntime.OrtSession
+import android.content.Context
+import java.io.File
+import java.io.FileOutputStream
+import java.nio.FloatBuffer
+import java.nio.LongBuffer
+import java.util.concurrent.Executors
+import kotlin.math.max
+import kotlin.math.sqrt
+
+class KronosMiniNativeRunner(private val context: Context) {{
+    private val executor = Executors.newSingleThreadExecutor()
+    private var env: OrtEnvironment? = null
+    private var session: OrtSession? = null
+    private var metaJson: String = ""
+
+    @Synchronized
+    private fun ensureSession(): OrtSession? {{
+        if (session != null) return session
+        return try {{
+            val assetList = context.assets.list("models")?.toList() ?: emptyList()
+            if (!assetList.contains("kronos_mini_fp32.onnx")) return null
+            if (assetList.contains("kronos_mini_meta.json")) {{
+                metaJson = context.assets.open("models/kronos_mini_meta.json")
+                    .bufferedReader().use {{ it.readText() }}
+            }}
+            val outFile = File(context.filesDir, "kronos_mini_fp32.onnx")
+            if (!outFile.exists() || outFile.length() == 0L) {{
+                context.assets.open("models/kronos_mini_fp32.onnx").use {{ input ->
+                    FileOutputStream(outFile).use {{ output ->
+                        input.copyTo(output)
+                    }}
+                }}
+            }}
+            val e = OrtEnvironment.getEnvironment()
+            val opts = OrtSession.SessionOptions()
+            opts.setIntraOpNumThreads(2)
+            env = e
+            session = e.createSession(outFile.absolutePath, opts)
+            session
+        }} catch (_: Exception) {{
+            null
+        }}
+    }}
+
+    fun getInfo(callback: (Map<String, Any>) -> Unit) {{
+        executor.execute {{
+            val s = ensureSession()
+            callback(
+                mapOf(
+                    "bundled" to (s != null),
+                    "precision" to "FP32",
+                    "meta" to metaJson
+                )
+            )
+        }}
+    }}
+
+    fun predictNextBar(
+        ohlcvFlat: List<Double>,
+        stampsFlat: List<Int>,
+        seqLen: Int,
+        callback: (Map<String, Any>?) -> Unit
+    ) {{
+        executor.execute {{
+            try {{
+                val s = ensureSession()
+                val e = env
+                if (s == null || e == null || seqLen < 4 || ohlcvFlat.size < seqLen * 6 || stampsFlat.size < seqLen * 5) {{
+                    callback(null)
+                    return@execute
+                }}
+
+                // Z-score normalize each of the 6 OHLCV+amount channels in FP64 -> FP32 tensor
+                val means = DoubleArray(6)
+                val stds = DoubleArray(6)
+                for (c in 0 until 6) {{
+                    var sum = 0.0
+                    for (t in 0 until seqLen) sum += ohlcvFlat[t * 6 + c]
+                    val mean = sum / seqLen.toDouble()
+                    means[c] = mean
+                    var sq = 0.0
+                    for (t in 0 until seqLen) {{
+                        val d = ohlcvFlat[t * 6 + c] - mean
+                        sq += d * d
+                    }}
+                    stds[c] = max(1e-5, sqrt(sq / seqLen.toDouble()))
+                }}
+
+                val normFloat = FloatArray(seqLen * 6)
+                for (t in 0 until seqLen) {{
+                    for (c in 0 until 6) {{
+                        val v = (ohlcvFlat[t * 6 + c] - means[c]) / stds[c]
+                        normFloat[t * 6 + c] = v.coerceIn(-8.0, 8.0).toFloat()
+                    }}
+                }}
+
+                val stampLong = LongArray(seqLen * 5)
+                for (i in 0 until seqLen * 5) {{
+                    stampLong[i] = stampsFlat[i].toLong()
+                }}
+
+                val ohlcvTensor = OnnxTensor.createTensor(
+                    e,
+                    FloatBuffer.wrap(normFloat),
+                    longArrayOf(1L, seqLen.toLong(), 6L)
+                )
+                val stampTensor = OnnxTensor.createTensor(
+                    e,
+                    LongBuffer.wrap(stampLong),
+                    longArrayOf(1L, seqLen.toLong(), 5L)
+                )
+
+                ohlcvTensor.use {{ ot ->
+                    stampTensor.use {{ st ->
+                        val outputs = s.run(mapOf("ohlcv" to ot, "stamps" to st))
+                        outputs.use {{ res ->
+                            val rawOut = res[0].value
+                            val predRow: FloatArray? = when (rawOut) {{
+                                is Array<*> -> {{
+                                    val firstBatch = rawOut.firstOrNull()
+                                    when (firstBatch) {{
+                                        is Array<*> -> firstBatch.lastOrNull() as? FloatArray
+                                        is FloatArray -> firstBatch
+                                        else -> null
+                                    }}
+                                }}
+                                else -> null
+                            }}
+                            if (predRow == null || predRow.size < 4) {{
+                                callback(null)
+                                return@execute
+                            }}
+                            val predOpen = predRow[0].toDouble() * stds[0] + means[0]
+                            val predHigh = predRow[1].toDouble() * stds[1] + means[1]
+                            val predLow = predRow[2].toDouble() * stds[2] + means[2]
+                            val predClose = predRow[3].toDouble() * stds[3] + means[3]
+                            callback(
+                                mapOf(
+                                    "open" to predOpen,
+                                    "high" to predHigh,
+                                    "low" to predLow,
+                                    "close" to predClose,
+                                    "precision" to "FP32"
+                                )
+                            )
+                        }}
+                    }}
+                }}
+            }} catch (_: Exception) {{
+                callback(null)
+            }}
+        }}
+    }}
+}}
+"""
+
+with open(os.path.join(pkg_dir, "KronosMiniNativeRunner.kt"), "w") as f:
+    f.write(kronos_runner_kt)
+
 new_main_kt = f"""package {pkg}
 
 import android.content.Intent
@@ -121,11 +285,15 @@ import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
 
 class MainActivity : FlutterFragmentActivity() {{
-    private val channelName = "com.sadhuai.trading/bg_feed"
+    private val bgChannelName = "com.sadhuai.trading/bg_feed"
+    private val kronosChannelName = "com.sadhuai.trading/kronos_mini"
+    private var kronosRunner: KronosMiniNativeRunner? = null
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {{
         super.configureFlutterEngine(flutterEngine)
-        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, channelName)
+        kronosRunner = KronosMiniNativeRunner(applicationContext)
+
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, bgChannelName)
             .setMethodCallHandler {{ call, result ->
                 when (call.method) {{
                     "start" -> {{
@@ -150,6 +318,26 @@ class MainActivity : FlutterFragmentActivity() {{
                         }} catch (e: Exception) {{
                             result.error("BG_STOP_ERR", e.message, null)
                         }}
+                    }}
+                    else -> result.notImplemented()
+                }}
+            }}
+
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, kronosChannelName)
+            .setMethodCallHandler {{ call, result ->
+                when (call.method) {{
+                    "info" -> {{
+                        kronosRunner?.getInfo {{ info ->
+                            runOnUiThread {{ result.success(info) }}
+                        }} ?: result.success(mapOf("bundled" to false))
+                    }}
+                    "predict" -> {{
+                        val ohlcv = call.argument<List<Double>>("ohlcv") ?: emptyList()
+                        val stamps = call.argument<List<Int>>("stamps") ?: emptyList()
+                        val seqLen = call.argument<Int>("seqLen") ?: 0
+                        kronosRunner?.predictNextBar(ohlcv, stamps, seqLen) {{ pred ->
+                            runOnUiThread {{ result.success(pred) }}
+                        }} ?: result.success(null)
                     }}
                     else -> result.notImplemented()
                 }}
@@ -204,4 +392,4 @@ if "LiveFeedForegroundService" not in manifest:
 with open(manifest_path, "w") as f:
     f.write(manifest)
 
-print("Patched MainActivity.kt, LiveFeedForegroundService.kt, and AndroidManifest.xml cleanly.")
+print("Patched MainActivity.kt (bg_feed + kronos_mini), LiveFeedForegroundService.kt, KronosMiniNativeRunner.kt & AndroidManifest.xml.")

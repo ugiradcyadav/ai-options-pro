@@ -1,9 +1,12 @@
 import 'dart:async';
+import 'dart:math' as math;
 import 'package:flutter/material.dart';
 import '../../core/models.dart';
 import '../../data/market_data_engine.dart';
+import '../../engine/kronos_mini_engine.dart';
 import '../../engine/live_trade_bracket_manager.dart';
 import '../../engine/option_vwap_ema_engine.dart';
+import '../../engine/risk_engine.dart';
 import '../theme/quant_theme.dart';
 
 class QuickTradePopup {
@@ -91,8 +94,7 @@ class _QuickTradeSheetState extends State<_QuickTradeSheet> {
     return widget.initialRow;
   }
 
-  double get _liveLtp =>
-      widget.isCall ? _liveRow.ceLtp : _liveRow.peLtp;
+  double get _liveLtp => widget.isCall ? _liveRow.ceLtp : _liveRow.peLtp;
 
   @override
   void initState() {
@@ -105,13 +107,15 @@ class _QuickTradeSheetState extends State<_QuickTradeSheet> {
     _tpCtrl = TextEditingController(
         text: LiveTradeBracketManager.snapToTick(ltp * 1.25).toStringAsFixed(2));
     _trailPtsCtrl = TextEditingController(
-        text: LiveTradeBracketManager.snapToTick(ltp * 0.10).toStringAsFixed(1));
+        text:
+            LiveTradeBracketManager.snapToTick(ltp * 0.10).toStringAsFixed(1));
 
     final exch = widget.index == UnderlyingIndex.sensex ? 'BFO' : 'NFO';
     unawaited(OptionVwapEmaEngine.instance.hydrateSessionCandles(
       exchange: exch,
       symbolToken: _token,
     ));
+    unawaited(KronosMiniEngine.instance.probeNativeBundle());
 
     _refreshTimer = Timer.periodic(const Duration(milliseconds: 450), (_) {
       if (mounted) setState(() {});
@@ -150,11 +154,14 @@ class _QuickTradeSheetState extends State<_QuickTradeSheet> {
     if (_submitting) return;
     final ltp = _liveLtp;
     final qty = _lots * _liveRow.lotSize;
-    final slVal = _enableSl ? (double.tryParse(_slCtrl.text.trim()) ?? 0.0) : 0.0;
-    final tpVal = _enableTp ? (double.tryParse(_tpCtrl.text.trim()) ?? 0.0) : 0.0;
+    final slVal =
+        _enableSl ? (double.tryParse(_slCtrl.text.trim()) ?? 0.0) : 0.0;
+    final tpVal =
+        _enableTp ? (double.tryParse(_tpCtrl.text.trim()) ?? 0.0) : 0.0;
     final trailVal =
         _enableTrail ? (double.tryParse(_trailPtsCtrl.text.trim()) ?? 0.0) : 0.0;
     final limVal = double.tryParse(_limitCtrl.text.trim()) ?? ltp;
+    final deltaVal = widget.isCall ? _liveRow.ceDelta : _liveRow.peDelta;
 
     if (_mode == 'LIVE') {
       final confirmed = await showDialog<bool>(
@@ -216,6 +223,7 @@ class _QuickTradeSheetState extends State<_QuickTradeSheet> {
       targetPrice: tpVal,
       trailingStepPts: trailVal,
       breakEvenEnabled: _breakEvenLock,
+      deltaAtEntry: deltaVal,
     );
 
     if (!mounted) return;
@@ -228,15 +236,56 @@ class _QuickTradeSheetState extends State<_QuickTradeSheet> {
 
   @override
   Widget build(BuildContext context) {
+    final mde = MarketDataEngine.instance;
     final r = _liveRow;
     final ltp = _liveLtp;
     final delta = widget.isCall ? r.ceDelta : r.peDelta;
+    final iv = widget.isCall ? r.ceIv : r.peIv;
+    final theta = widget.isCall ? r.ceTheta : r.peTheta;
     final bid = widget.isCall ? r.ceBid : r.peBid;
     final ask = widget.isCall ? r.ceAsk : r.peAsk;
+
+    double spreadPct = 0.0;
+    if (bid != null && ask != null && bid > 0 && ask >= bid) {
+      final mid = 0.5 * (bid + ask);
+      if (mid > 0) spreadPct = ((ask - bid) / mid) * 100.0;
+    }
+
     final vwap = OptionVwapEmaEngine.instance.evaluate(_token, ltp: ltp);
+    final kronos = KronosMiniEngine.instance.evaluate(
+      index: widget.index,
+      spot: mde.spotPrices[widget.index] ?? 0.0,
+      recentSpotBars: mde.recentBars[widget.index] ?? const [],
+      chainRows: mde.optionChainRows[widget.index] ?? const [],
+      optionVwapEma: vwap,
+      evaluatingCall: widget.isCall,
+    );
+
+    // Compute T12 cost-adjusted breakeven & suggested Entry / SL / TP zones for this selected premium
+    final exchSeg = widget.index == UnderlyingIndex.sensex ? 'BFO' : 'NFO';
+    double breakeven = ltp;
+    if (ltp > 0 && r.lotSize > 0) {
+      final costs = RiskEngine.computeRoundTripCostsAndSlippage(
+        entryPremium: ltp,
+        exitPremium: ltp,
+        quantity: r.lotSize,
+        spreadPct: spreadPct > 0 ? spreadPct : 0.25,
+        exchangeSegment: exchSeg,
+      );
+      breakeven = ltp + (costs.totalStatutoryChargesInr / r.lotSize);
+    }
+
+    final anchorVwap =
+        vwap.hasData && vwap.sessionVwap > 0 ? vwap.sessionVwap : ltp;
+    final sugEntryLow = LiveTradeBracketManager.snapToTick(
+        math.min(ltp, math.max(ltp * 0.97, anchorVwap)));
+    final sugEntryHigh = LiveTradeBracketManager.snapToTick(ltp * 1.01);
+    final sugSl = LiveTradeBracketManager.snapToTick(
+        math.max(0.50, math.min(ltp * 0.85, anchorVwap * 0.94)));
+    final sugTp = LiveTradeBracketManager.snapToTick(ltp * 1.25);
+
     final qty = _lots * r.lotSize;
     final estCost = ltp * qty;
-
     final activeForToken = LiveTradeBracketManager.instance.activeBrackets
         .where((b) => b.symbolToken == _token)
         .toList();
@@ -244,6 +293,11 @@ class _QuickTradeSheetState extends State<_QuickTradeSheet> {
     final vwapColor = vwap.hasData
         ? (vwap.isValidEntry ? QuantTheme.positive : QuantTheme.negative)
         : QuantTheme.warning;
+    final kronosColor = kronos.bias == KronosMiniBias.bullish
+        ? QuantTheme.positive
+        : (kronos.bias == KronosMiniBias.bearish
+            ? QuantTheme.negative
+            : QuantTheme.accent);
 
     return SafeArea(
       child: Padding(
@@ -258,6 +312,7 @@ class _QuickTradeSheetState extends State<_QuickTradeSheet> {
             mainAxisSize: MainAxisSize.min,
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
+              // Top header: Contract + Live LTP + Last 1m Close Delta
               Row(
                 mainAxisAlignment: MainAxisAlignment.spaceBetween,
                 children: [
@@ -289,9 +344,9 @@ class _QuickTradeSheetState extends State<_QuickTradeSheet> {
                         ),
                       ),
                       Text(
-                        '1m Δ ${delta >= 0 ? "+" : ""}${delta.toStringAsFixed(2)}',
+                        '1m Δ ${delta >= 0 ? "+" : ""}${delta.toStringAsFixed(2)}${iv != null ? " • IV ${iv.toStringAsFixed(1)}%" : ""}',
                         style: QuantTheme.mono(
-                          size: 10,
+                          size: 9.5,
                           color: QuantTheme.accent,
                           weight: FontWeight.w700,
                         ),
@@ -301,14 +356,14 @@ class _QuickTradeSheetState extends State<_QuickTradeSheet> {
                 ],
               ),
               const SizedBox(height: 10),
-              // Live Session VWAP + 6 EMA + 9 EMA strip
+              // SELECTED PREMIUM ANALYSIS CARD (FP64 VWAP/EMA + Bundled Kronos-Mini + Zones)
               Container(
                 width: double.infinity,
                 padding: const EdgeInsets.all(10),
                 decoration: BoxDecoration(
-                  color: vwapColor.withOpacity(0.10),
+                  color: QuantTheme.bgMain,
                   borderRadius: BorderRadius.circular(10),
-                  border: Border.all(color: vwapColor.withOpacity(0.45)),
+                  border: Border.all(color: vwapColor.withOpacity(0.50)),
                 ),
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
@@ -317,27 +372,36 @@ class _QuickTradeSheetState extends State<_QuickTradeSheet> {
                       mainAxisAlignment: MainAxisAlignment.spaceBetween,
                       children: [
                         Text(
-                          vwap.crossoverLabel,
+                          'SELECTED PREMIUM ANALYSIS (FP64)',
                           style: QuantTheme.mono(
-                            size: 10,
-                            color: vwapColor,
+                            size: 9.5,
+                            color: QuantTheme.textSecondary,
                             weight: FontWeight.w800,
                           ),
                         ),
-                        Text(
-                          bid != null && ask != null
-                              ? 'Bid ${bid.toStringAsFixed(1)} | Ask ${ask.toStringAsFixed(1)}'
-                              : 'Session 09:15 IST',
-                          style: QuantTheme.mono(
-                              size: 9.5, color: QuantTheme.textSecondary),
+                        Container(
+                          padding: const EdgeInsets.symmetric(
+                              horizontal: 6, vertical: 2),
+                          decoration: BoxDecoration(
+                            color: vwapColor.withOpacity(0.14),
+                            borderRadius: BorderRadius.circular(5),
+                          ),
+                          child: Text(
+                            vwap.crossoverLabel,
+                            style: QuantTheme.mono(
+                              size: 8.5,
+                              color: vwapColor,
+                              weight: FontWeight.w800,
+                            ),
+                          ),
                         ),
                       ],
                     ),
-                    const SizedBox(height: 6),
+                    const SizedBox(height: 7),
                     Row(
                       children: [
                         _statPill(
-                          'VWAP',
+                          'SESSION VWAP',
                           vwap.hasData
                               ? '₹${vwap.sessionVwap.toStringAsFixed(2)}'
                               : 'Syncing...',
@@ -367,10 +431,66 @@ class _QuickTradeSheetState extends State<_QuickTradeSheet> {
                         ),
                       ],
                     ),
+                    const SizedBox(height: 6),
+                    Row(
+                      children: [
+                        _statPill(
+                          'ENTRY ZONE',
+                          '₹${sugEntryLow.toStringAsFixed(1)}-${sugEntryHigh.toStringAsFixed(1)}',
+                          QuantTheme.textPrimary,
+                        ),
+                        const SizedBox(width: 6),
+                        _statPill(
+                          'SL / TP ZONE',
+                          '₹${sugSl.toStringAsFixed(1)} / ₹${sugTp.toStringAsFixed(1)}',
+                          QuantTheme.positive,
+                        ),
+                        const SizedBox(width: 6),
+                        _statPill(
+                          'BREAKEVEN',
+                          '₹${breakeven.toStringAsFixed(2)}',
+                          QuantTheme.accent,
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 7),
+                    // Bundled Kronos-Mini 4.1M FP32 ONNX Confluence Strip
+                    Container(
+                      width: double.infinity,
+                      padding: const EdgeInsets.symmetric(
+                          horizontal: 8, vertical: 5),
+                      decoration: BoxDecoration(
+                        color: kronosColor.withOpacity(0.10),
+                        borderRadius: BorderRadius.circular(6),
+                        border:
+                            Border.all(color: kronosColor.withOpacity(0.35)),
+                      ),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            '${kronos.modelBadge}: ${kronos.bias.shortLabel} (${kronos.confidencePct.toStringAsFixed(0)}%) • ${kronos.regimeTag}',
+                            style: QuantTheme.mono(
+                              size: 9,
+                              color: kronosColor,
+                              weight: FontWeight.w800,
+                            ),
+                          ),
+                          const SizedBox(height: 2),
+                          Text(
+                            'Spread ${spreadPct.toStringAsFixed(2)}% • Θ ₹${theta.toStringAsFixed(1)}/d • ${bid != null && ask != null ? "Bid ${bid.toStringAsFixed(1)} | Ask ${ask.toStringAsFixed(1)}" : "Session 09:15 IST"}',
+                            style: QuantTheme.mono(
+                              size: 8.5,
+                              color: QuantTheme.textSecondary,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
                   ],
                 ),
               ),
-              const SizedBox(height: 12),
+              const SizedBox(height: 10),
               // Mode (PAPER / LIVE ANGEL) & Side (BUY / SELL)
               Row(
                 children: [
@@ -534,8 +654,8 @@ class _QuickTradeSheetState extends State<_QuickTradeSheet> {
                   if (_enableTrail) ...[
                     const SizedBox(width: 6),
                     FilterChip(
-                      label: Text('BE Lock',
-                          style: QuantTheme.mono(size: 9.5)),
+                      label:
+                          Text('BE Lock', style: QuantTheme.mono(size: 9.5)),
                       selected: _breakEvenLock,
                       onSelected: (v) => setState(() => _breakEvenLock = v),
                     ),
@@ -666,7 +786,7 @@ class _QuickTradeSheetState extends State<_QuickTradeSheet> {
                     size: 8.5, color: QuantTheme.textSecondary)),
             Text(v,
                 style: QuantTheme.mono(
-                    size: 10.5, color: col, weight: FontWeight.w800)),
+                    size: 10, color: col, weight: FontWeight.w800)),
           ],
         ),
       ),
