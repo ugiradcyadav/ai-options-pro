@@ -626,18 +626,6 @@ class _OptionChainScreenState extends State<OptionChainScreen> {
                         // CALL SIDE (Wider: Premium + OI Bar + Inline Analysis below)
                         Expanded(
                           flex: 4,
-                              child: GestureDetector(
-                                behavior: HitTestBehavior.opaque,
-                                onTap: () {
-                                  final activeIdx = MarketDataEngine.instance.activeStreamingIndex;
-                                  QuickTradePopup.show(
-                                    context: context,
-                                    index: activeIdx,
-                                    expiryIso: MarketDataEngine.instance.selectedExpiry[activeIdx] ?? '',
-                                    row: r,
-                                    isCall: true,
-                                  );
-                                },
                           child: Column(
                             crossAxisAlignment: CrossAxisAlignment.start,
                             children: [
@@ -645,18 +633,45 @@ class _OptionChainScreenState extends State<OptionChainScreen> {
                                 mainAxisAlignment:
                                     MainAxisAlignment.spaceBetween,
                                 children: [
-                                      Column(
-                                        crossAxisAlignment: CrossAxisAlignment.start,
-                                        children: [
-                                          Text(
-                                            '₹${r.ceLtp.toStringAsFixed(2)}',
-                                            style: QuantTheme.mono(size: 12, weight: FontWeight.w800),
+                                      GestureDetector(
+                                        behavior: HitTestBehavior.opaque,
+                                        onTap: () {
+                                          final activeIdx = MarketDataEngine.instance.activeStreamingIndex;
+                                          QuickTradePopup.show(
+                                            context: context,
+                                            index: activeIdx,
+                                            expiryIso: MarketDataEngine.instance.selectedExpiry[activeIdx] ?? '',
+                                            row: r,
+                                            isCall: true,
+                                          );
+                                        },
+                                        child: Container(
+                                          padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 3),
+                                          decoration: BoxDecoration(
+                                            color: QuantTheme.bgMain,
+                                            borderRadius: BorderRadius.circular(6),
+                                            border: Border.all(color: QuantTheme.accent.withOpacity(0.35)),
                                           ),
-                                          Text(
-0}${r.ceDelta.toStringAsFixed(2)}',
-                                            style: QuantTheme.mono(size: 8.5, color: QuantTheme.accent, weight: FontWeight.w700),
+                                          child: Column(
+                                            crossAxisAlignment: CrossAxisAlignment.start,
+                                            children: [
+                                  Text(
+                                    '₹${r.ceLtp.toStringAsFixed(2)}',
+                                    style: QuantTheme.mono(
+                                        size: 12, weight: FontWeight.w800),
+                                  ),
+                                              Builder(
+                                                builder: (_) {
+                                                  final v = OptionVwapEmaEngine.instance.getLiveVwap(r.ceSecurityId);
+                                                  final vTxt = (v != null && v > 0) ? 'V:${v.toStringAsFixed(1)}' : 'TRADE';
+                                                  final col = (v != null && v > 0) ? (r.ceLtp > v ? QuantTheme.positive : QuantTheme.negative) : QuantTheme.accent;
+                                                  final sgn = r.ceDelta >= 0 ? '+' : '';
+                                                  return Text('Δ$sgn${r.ceDelta.toStringAsFixed(2)} • $vTxt', style: QuantTheme.mono(size: 8.5, color: col, weight: FontWeight.w700));
+                                                },
+                                              ),
+                                            ],
                                           ),
-                                        ],
+                                        ),
                                       ),
                                   Text(
                                     '${r.ceOi}L ${r.ceOiChange15m != null ? "(${r.ceOiChange15m! >= 0 ? "+" : ""}${r.ceOiChange15m})" : ""}',
@@ -698,27 +713,8 @@ class _OptionChainScreenState extends State<OptionChainScreen> {
                                   ),
                                 ],
                               ),
-                                  Builder(builder: (_) {
-                                    final v = OptionVwapEmaEngine.instance.getLiveVwap(r.ceSecurityId);
-                                    final vTxt = (v != null && v > 0) ? 'VWAP ${v.toStringAsFixed(1)}' : 'Tap to Trade';
-                                    final dTxt = 'Δ ${r.ceDelta >= 0 ? "+" : ""}${r.ceDelta.toStringAsFixed(2)} • ';
-                                    return Padding(
-                                      padding: const EdgeInsets.only(top: 2),
-                                      child: Text(
-                                        '$dTxt$vTxt',
-                                        style: QuantTheme.mono(
-                                          size: 8.5,
-                                          color: (v != null && v > 0)
-                                              ? (r.ceLtp > v ? QuantTheme.positive : QuantTheme.negative)
-                                              : QuantTheme.accent,
-                                          weight: FontWeight.w700,
-                                        ),
-                                      ),
-                                    );
-                                  }),
                             ],
                           ),
-                              ),
                         ),
                         const SizedBox(width: 6),
 
@@ -773,18 +769,6 @@ class _OptionChainScreenState extends State<OptionChainScreen> {
                         // PUT SIDE (Wider: Premium + OI Bar + Inline Analysis below)
                         Expanded(
                           flex: 4,
-                              child: GestureDetector(
-                                behavior: HitTestBehavior.opaque,
-                                onTap: () {
-                                  final activeIdx = MarketDataEngine.instance.activeStreamingIndex;
-                                  QuickTradePopup.show(
-                                    context: context,
-                                    index: activeIdx,
-                                    expiryIso: MarketDataEngine.instance.selectedExpiry[activeIdx] ?? '',
-                                    row: r,
-                                    isCall: false,
-                                  );
-                                },
                           child: Column(
                             crossAxisAlignment: CrossAxisAlignment.end,
                             children: [
@@ -798,18 +782,44 @@ class _OptionChainScreenState extends State<OptionChainScreen> {
                                         size: 9,
                                         color: QuantTheme.textSecondary),
                                   ),
-                                      Column(
-                                        crossAxisAlignment: CrossAxisAlignment.end,
-                                        children: [
-                                          Text(
-                                            '₹${r.peLtp.toStringAsFixed(2)}',
-                                            style: QuantTheme.mono(size: 12, weight: FontWeight.w800),
+                                      GestureDetector(
+                                        behavior: HitTestBehavior.opaque,
+                                        onTap: () {
+                                          final activeIdx = MarketDataEngine.instance.activeStreamingIndex;
+                                          QuickTradePopup.show(
+                                            context: context,
+                                            index: activeIdx,
+                                            expiryIso: MarketDataEngine.instance.selectedExpiry[activeIdx] ?? '',
+                                            row: r,
+                                            isCall: false,
+                                          );
+                                        },
+                                        child: Container(
+                                          padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 3),
+                                          decoration: BoxDecoration(
+                                            color: QuantTheme.bgMain,
+                                            borderRadius: BorderRadius.circular(6),
+                                            border: Border.all(color: QuantTheme.accent.withOpacity(0.35)),
                                           ),
-                                          Text(
-                                            'Δ ${r.peDelta.toStringAsFixed(2)}',
-                                            style: QuantTheme.mono(size: 8.5, color: QuantTheme.accent, weight: FontWeight.w700),
+                                          child: Column(
+                                            crossAxisAlignment: CrossAxisAlignment.end,
+                                            children: [
+                                  Text(
+                                    '₹${r.peLtp.toStringAsFixed(2)}',
+                                    style: QuantTheme.mono(
+                                        size: 12, weight: FontWeight.w800),
+                                  ),
+                                              Builder(
+                                                builder: (_) {
+                                                  final v = OptionVwapEmaEngine.instance.getLiveVwap(r.peSecurityId);
+                                                  final vTxt = (v != null && v > 0) ? 'V:${v.toStringAsFixed(1)}' : 'TRADE';
+                                                  final col = (v != null && v > 0) ? (r.peLtp > v ? QuantTheme.positive : QuantTheme.negative) : QuantTheme.accent;
+                                                  return Text('Δ${r.peDelta.toStringAsFixed(2)} • $vTxt', style: QuantTheme.mono(size: 8.5, color: col, weight: FontWeight.w700));
+                                                },
+                                              ),
+                                            ],
                                           ),
-                                        ],
+                                        ),
                                       ),
                                 ],
                               ),
@@ -845,27 +855,8 @@ class _OptionChainScreenState extends State<OptionChainScreen> {
                                   ),
                                 ],
                               ),
-                                  Builder(builder: (_) {
-                                    final v = OptionVwapEmaEngine.instance.getLiveVwap(r.peSecurityId);
-                                    final vTxt = (v != null && v > 0) ? 'VWAP ${v.toStringAsFixed(1)}' : 'Tap to Trade';
-                                    final dTxt = 'Δ ${r.peDelta.toStringAsFixed(2)} • ';
-                                    return Padding(
-                                      padding: const EdgeInsets.only(top: 2),
-                                      child: Text(
-                                        '$dTxt$vTxt',
-                                        style: QuantTheme.mono(
-                                          size: 8.5,
-                                          color: (v != null && v > 0)
-                                              ? (r.peLtp > v ? QuantTheme.positive : QuantTheme.negative)
-                                              : QuantTheme.accent,
-                                          weight: FontWeight.w700,
-                                        ),
-                                      ),
-                                    );
-                                  }),
                             ],
                           ),
-                              ),
                         ),
                       ],
                     ),
