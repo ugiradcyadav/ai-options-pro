@@ -381,6 +381,7 @@ class AppState extends ChangeNotifier {
       openPositionsRiskInr: openPositionsRiskInr,
       spotQuoteTimestampMs: engine.latestSpotQuoteTimestampMs(selectedIndex),
       optionQuoteTimestampMs: engine.latestOptionQuoteTimestampMs(selectedIndex),
+      availableExpiries: engine.availableExpiries[selectedIndex] ?? const [],
     );
   }
 

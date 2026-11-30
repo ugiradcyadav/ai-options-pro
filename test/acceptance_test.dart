@@ -10,6 +10,7 @@ import 'package:ai_options_pro/data/news_wire_engine.dart';
 import 'package:ai_options_pro/data/participant_oi_engine.dart';
 import 'package:ai_options_pro/data/instrument_master_service.dart';
 import 'package:ai_options_pro/data/option_chain_recorder.dart';
+import 'package:ai_options_pro/engine/buyer_strike_expiry_engine.dart';
 import 'package:ai_options_pro/engine/risk_engine.dart';
 import 'package:ai_options_pro/engine/statutory_cost_service.dart';
 import 'package:ai_options_pro/engine/backtest_engine.dart';
@@ -697,6 +698,128 @@ void main() {
       expect(frames.first.rows.first.strike, 24500);
       expect(frames.first.rows.first.ceLtp, closeTo(139.8, 0.01));
       expect(frames.first.futures, closeTo(24540.0, 0.01));
+    });
+  });
+
+  group('Phase 4: All-4-Index Delta Recorder & Buyer Strike/Expiry', () {
+    test('All 4 indices stay active and on-device Greeks compute valid CE/PE deltas', () {
+      expect(OptionChainRecorder.scopedIndices.length, 4);
+      final nowMs = DateTime.utc(2026, 11, 27, 5, 0).millisecondsSinceEpoch;
+      final ceG = OptionChainRecorder.computeOptionGreeks(
+        spot: 25600,
+        strike: 25600,
+        optionPrice: 145.0,
+        expiryIso: '2026-12-01',
+        isCall: true,
+        nowMs: nowMs,
+      );
+      final peG = OptionChainRecorder.computeOptionGreeks(
+        spot: 25600,
+        strike: 25600,
+        optionPrice: 140.0,
+        expiryIso: '2026-12-01',
+        isCall: false,
+        nowMs: nowMs,
+      );
+      expect(ceG, isNotNull);
+      expect(peG, isNotNull);
+      expect(ceG!.delta, inInclusiveRange(0.35, 0.70));
+      expect(peG!.delta, inInclusiveRange(-0.70, -0.35));
+    });
+
+    test('BuyerStrikeExpiryEngine selects tighter-spread strike and builds WHY + Breakeven', () {
+      final nowMs = DateTime.utc(2026, 11, 27, 5, 0).millisecondsSinceEpoch;
+      final wideRow = StrikeRowSnapshot(
+        strike: 25550,
+        offset: -1,
+        ceSecurityId: '2001',
+        peSecurityId: '2002',
+        lotSize: 75,
+        ceLtp: 185.0,
+        peLtp: 110.0,
+        ceOi: 5000,
+        peOi: 5000,
+        ceVolume: 1200,
+        peVolume: 1200,
+        ceIv: 15.0,
+        peIv: 15.0,
+        ceDelta: 0.62,
+        peDelta: -0.38,
+        ceGamma: 0.001,
+        peGamma: 0.001,
+        ceTheta: -10.0,
+        peTheta: -10.0,
+        ceVega: 8.0,
+        peVega: 8.0,
+        ceBid: 182.0,
+        ceAsk: 188.0,
+        peBid: 109.5,
+        peAsk: 110.5,
+        ceBidQty: 100,
+        ceAskQty: 100,
+        peBidQty: 100,
+        peAskQty: 100,
+        source: 'ANGEL_WS',
+        exchangeTimestampMs: nowMs,
+        receivedAtMs: nowMs,
+      );
+      final tightAtm = StrikeRowSnapshot(
+        strike: 25600,
+        offset: 0,
+        ceSecurityId: '2003',
+        peSecurityId: '2004',
+        lotSize: 75,
+        ceLtp: 145.0,
+        peLtp: 140.0,
+        ceOi: 80000,
+        peOi: 80000,
+        ceVolume: 50000,
+        peVolume: 50000,
+        ceIv: 14.5,
+        peIv: 14.5,
+        ceDelta: 0.52,
+        peDelta: -0.48,
+        ceGamma: 0.001,
+        peGamma: 0.001,
+        ceTheta: -11.0,
+        peTheta: -11.0,
+        ceVega: 8.5,
+        peVega: 8.5,
+        ceBid: 144.9,
+        ceAsk: 145.1,
+        peBid: 139.9,
+        peAsk: 140.1,
+        ceBidQty: 900,
+        ceAskQty: 900,
+        peBidQty: 900,
+        peAskQty: 900,
+        source: 'ANGEL_WS',
+        exchangeTimestampMs: nowMs,
+        receivedAtMs: nowMs,
+      );
+      final picked = BuyerStrikeExpiryEngine.selectBestBuyerStrike(
+        index: UnderlyingIndex.nifty50,
+        expiryIso: '2026-12-01',
+        isCall: true,
+        chainRows: [wideRow, tightAtm],
+        nowMs: nowMs,
+      );
+      expect(picked, isNotNull);
+      expect(picked!.row.strike, 25600);
+      expect(picked.breakevenPremium, greaterThan(145.0));
+      expect(picked.whySelected.any((s) => s.contains('[WHY STRIKE]')), isTrue);
+    });
+
+    test('BuyerStrikeExpiryEngine flags 0-DTE afternoon roll after 13:30 IST', () {
+      // 2026-12-01 14:00 IST == 2026-12-01 08:30 UTC
+      final aftMs = DateTime.utc(2026, 12, 1, 8, 30).millisecondsSinceEpoch;
+      final assess = BuyerStrikeExpiryEngine.evaluateExpiry(
+        activeExpiryIso: '2026-12-01',
+        availableExpiries: const ['2026-12-01', '2026-12-08'],
+        nowMs: aftMs,
+      );
+      expect(assess.shouldRollToNext, isTrue);
+      expect(assess.recommendedExpiryIso, '2026-12-08');
     });
   });
 }

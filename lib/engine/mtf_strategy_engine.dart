@@ -137,6 +137,7 @@ class MtfStrategyEngine {
     int? spotQuoteTimestampMs,
     int? optionQuoteTimestampMs,
     int maxQuoteAgeMs = defaultMaxQuoteAgeMs,
+    List<String> availableExpiries = const [],
   }) {
     final nowMs = timestampMsOverride ?? DateTime.now().millisecondsSinceEpoch;
     final settings = settingsOverride ?? StrategySettingsEngine.instance.current;
@@ -292,50 +293,80 @@ class MtfStrategyEngine {
         expiry,
         nowMs,
         'NO TRADE: Criteria unmet (PCR ${pcr.toStringAsFixed(2)}, ΔOI $netOiFlowLots, Mom ${(signedSpotMom * 100).toStringAsFixed(3)}%)',
+        extraReasons: [
+          '[${(pcr >= bullishPcrThreshold || pcr <= bearishPcrThreshold) ? 'PASS' : 'FAIL'}] PCR ${pcr.toStringAsFixed(2)} (need >= ${bullishPcrThreshold.toStringAsFixed(2)} Bull or <= ${bearishPcrThreshold.toStringAsFixed(2)} Bear)',
+          '[${netOiFlowLots.abs() >= reqOiLots ? 'PASS' : 'FAIL'}] ${settings.lookbackMinutes}m Net OI Flow $netOiFlowLots lots (need ±$reqOiLots lots)',
+          '[${signedSpotMom.abs() > 0.0003 ? 'PASS' : 'FAIL'}] Spot Momentum ${(signedSpotMom * 100).toStringAsFixed(3)}% (need > ±0.030%)',
+          '[WHY REGIME] ${regime.regimeLabel} (Bull ${(regime.bullProb * 100).toStringAsFixed(0)}% / Bear ${(regime.bearProb * 100).toStringAsFixed(0)}% / Chop ${(regime.chopProb * 100).toStringAsFixed(0)}%)',
+        ],
       );
     }
 
     final isCall = direction == SignalAction.buyCe;
-    final secId = isCall ? atmRow.ceSecurityId : atmRow.peSecurityId;
-    final tradingSym = isCall ? atmRow.ceTradingSymbol : atmRow.peTradingSymbol;
-    final entryPrem = isCall ? atmRow.ceLtp : atmRow.peLtp;
-    final optIv = isCall ? atmRow.ceIv : atmRow.peIv;
-    final optVol = isCall ? atmRow.ceVolume : atmRow.peVolume;
-    final optOi = isCall ? atmRow.ceOi : atmRow.peOi;
-    final optOiChg15 = isCall ? atmRow.ceOiChange15m : atmRow.peOiChange15m;
-    final optDelta = isCall ? atmRow.ceDelta : atmRow.peDelta;
-    final optTheta = isCall ? atmRow.ceTheta : atmRow.peTheta;
-    final optBid = isCall ? atmRow.ceBid : atmRow.peBid;
-    final optAsk = isCall ? atmRow.ceAsk : atmRow.peAsk;
-    final optAskQty = isCall ? atmRow.ceAskQty : atmRow.peAskQty;
-    final optImb = isCall ? atmRow.ceImbalance : atmRow.peImbalance;
+    final expiryAssess = BuyerStrikeExpiryEngine.evaluateExpiry(
+      activeExpiryIso: expiry,
+      availableExpiries: availableExpiries,
+      nowMs: nowMs,
+    );
+    final picked = BuyerStrikeExpiryEngine.selectBestBuyerStrike(
+      index: index,
+      expiryIso: expiry,
+      isCall: isCall,
+      chainRows: chainRows,
+      nowMs: nowMs,
+      maxSpreadPct: IndianOptionCostConfig.maxPermittedSpreadPct,
+    );
+    final chosenRow = picked?.row ?? atmRow;
+    final secId = isCall ? chosenRow.ceSecurityId : chosenRow.peSecurityId;
+    final tradingSym =
+        isCall ? chosenRow.ceTradingSymbol : chosenRow.peTradingSymbol;
+    final entryPrem = isCall ? chosenRow.ceLtp : chosenRow.peLtp;
+    final optIv = isCall ? chosenRow.ceIv : chosenRow.peIv;
+    final optVol = isCall ? chosenRow.ceVolume : chosenRow.peVolume;
+    final optOi = isCall ? chosenRow.ceOi : chosenRow.peOi;
+    final optOiChg15 =
+        isCall ? chosenRow.ceOiChange15m : chosenRow.peOiChange15m;
+    final optDelta = isCall ? chosenRow.ceDelta : chosenRow.peDelta;
+    final optBid = isCall ? chosenRow.ceBid : chosenRow.peBid;
+    final optAsk = isCall ? chosenRow.ceAsk : chosenRow.peAsk;
+    final optAskQty = isCall ? chosenRow.ceAskQty : chosenRow.peAskQty;
+    final optImb = isCall ? chosenRow.ceImbalance : chosenRow.peImbalance;
 
     if (secId.isEmpty || entryPrem < 2.0) {
-      return _noTrade(
-          index, expiry, nowMs, 'BLOCKED: Contract unresolved or premium < ₹2');
-    }
-    if (optVol < settings.minVolumeFilter) {
-      return _noTrade(index, expiry, nowMs,
-          'FILTERED: Volume ($optVol) < min filter (${settings.minVolumeFilter})');
-    }
-    if (optIv == null ||
-        optIv < settings.minIvPct ||
-        optIv > settings.maxIvPct) {
       return _noTrade(
         index,
         expiry,
         nowMs,
-        'FILTERED: IV (${optIv?.toStringAsFixed(2) ?? "N/A"}%) outside [${settings.minIvPct}-${settings.maxIvPct}%]',
+        'BLOCKED: Contract unresolved or premium < ₹2',
+      );
+    }
+    if (optVol < settings.minVolumeFilter) {
+      return _noTrade(
+        index,
+        expiry,
+        nowMs,
+        'FILTERED: Volume ($optVol) < min filter (${settings.minVolumeFilter})',
+      );
+    }
+    if (optIv == null ||
+        optIv < settings.minIvPct ||
+        optIv > settings.maxIvPct) {
+      final ivText = optIv?.toStringAsFixed(2) ?? 'N/A';
+      return _noTrade(
+        index,
+        expiry,
+        nowMs,
+        'FILTERED: IV ($ivText%) outside [${settings.minIvPct}-${settings.maxIvPct}%]',
       );
     }
 
-    double spreadPct = 0.25;
+    double spreadPct = picked?.spreadPct ?? 0.25;
     if (optBid != null && optAsk != null && optBid > 0 && optAsk >= optBid) {
       final mid = 0.5 * (optBid + optAsk);
       if (mid > 0) spreadPct = ((optAsk - optBid) / mid) * 100.0;
     }
 
-    // 5. Sadhu AI ML Calibrated Probability (H1 fix: no fake hardcoded weights)
+    // 5. Sadhu AI ML Calibrated Probability
     final mlFeatures = <double>[
       signedSpotMom * (isCall ? 1.0 : -1.0) * 5.0,
       signedSpotMom,
@@ -369,11 +400,22 @@ class MtfStrategyEngine {
       entryPremium: entryPrem,
       stopLossPremium: slPrem,
       targetPremium: targetPrem,
-      lotSize: atmRow.lotSize,
+      lotSize: chosenRow.lotSize,
       availableCapital: availableCapital,
       config: riskConfig,
       useModelProbability: mlPred.isTrained,
     );
+
+    final dirWord = isCall ? 'BULLISH' : 'BEARISH';
+    final actLabel = isCall ? 'Bullish BUY CE' : 'Bearish BUY PE';
+    final strikeTag = picked?.strikeTag ?? 'ATM';
+    final whyReasons = <String>[
+      '[WHY DIRECTION] $dirWord alignment: PCR ${pcr.toStringAsFixed(2)} • ${settings.lookbackMinutes}m ΔOI $netOiFlowLots lots • Spot Mom ${(signedSpotMom * 100).toStringAsFixed(2)}%',
+      '[WHY REGIME] ${regime.regimeLabel} (${regime.summaryNote})',
+      '[WHY EXPIRY] ${expiryAssess.reason}',
+      if (picked != null) ...picked.whySelected,
+      '[ML / MODEL] ${mlPred.statusNote}',
+    ];
 
     final rawSig = AiSignal(
       timestampMs: nowMs,
@@ -381,20 +423,16 @@ class MtfStrategyEngine {
       expiry: expiry,
       securityId: secId,
       tradingSymbol: tradingSym,
-      strike: atmRow.strike,
+      strike: chosenRow.strike,
       action: direction,
       confidencePct: confidence,
       htfOiReason:
-          '${isCall ? "Bullish" : "Bearish"} • PCR ${pcr.toStringAsFixed(2)} | ${settings.lookbackMinutes}m ΔOI $netOiFlowLots lots',
-      reasons: [
-        mlPred.statusNote,
-        'Regime: ${regime.regimeLabel} (${regime.summaryNote})',
-        'Black-76 IV: ${optIv.toStringAsFixed(2)}% | Δ ${optDelta.toStringAsFixed(3)} | Θ ${optTheta.toStringAsFixed(2)}/d',
-      ],
+          '$actLabel • $strikeTag ${chosenRow.strike} • PCR ${pcr.toStringAsFixed(2)} | ΔOI $netOiFlowLots lots',
+      reasons: whyReasons,
       entryPremium: entryPrem,
       stopLossPremium: slPrem,
       targetPremium: targetPrem,
-      lotSize: atmRow.lotSize,
+      lotSize: chosenRow.lotSize,
       quantity: qty,
       requiredCapital: entryPrem * qty,
       availableCapital: availableCapital ?? 0.0,
@@ -421,7 +459,12 @@ class MtfStrategyEngine {
   }
 
   static AiSignal _noTrade(
-      UnderlyingIndex index, String expiry, int tsMs, String reason) {
+    UnderlyingIndex index,
+    String expiry,
+    int tsMs,
+    String reason, {
+    List<String>? extraReasons,
+  }) {
     return AiSignal(
       timestampMs: tsMs,
       index: index,
@@ -430,7 +473,10 @@ class MtfStrategyEngine {
       action: SignalAction.noTrade,
       confidencePct: 0.0,
       htfOiReason: reason,
-      reasons: [reason],
+      reasons: [
+        '[BLOCKED / WAIT] $reason',
+        if (extraReasons != null) ...extraReasons,
+      ],
       entryPremium: 0.0,
       stopLossPremium: 0.0,
       targetPremium: 0.0,

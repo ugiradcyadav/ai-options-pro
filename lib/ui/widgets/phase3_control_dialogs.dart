@@ -135,20 +135,21 @@ class _ChainRecorderSheetState extends State<_ChainRecorderSheet> {
                   Text('Option Chain Recorder (T9)',
                       style: QuantTheme.heading(size: 14)),
                   QuantBadge(
-                    text: 'NIFTY + SENSEX',
+                    text: 'ALL 4 INDICES',
                     color: QuantTheme.headerNavy,
                   ),
                 ],
               ),
               const SizedBox(height: 6),
               Text(
-                'WebSocket ATM ±8 strikes × up to 3 expiries (hard cap ${OptionChainRecorder.maxTokensPerConnection}/1000 tokens). Saves to SQLite + daily JSONL.',
+                'Full displayed chain + ATM ±8 × 3 exp across ALL 4 indices + 1m per-strike ML premium/Greek deltas (hard cap ${OptionChainRecorder.maxTokensPerConnection}/1000 tokens). Saves to SQLite + daily JSONL.',
                 style: QuantTheme.label(size: 10.5),
               ),
               const Divider(color: QuantTheme.border, height: 18),
               if (s != null) ...[
                 _row('Recorded Trading Days', '${s.recordedDays} days'),
                 _row('Total Contract Snapshots', '${s.totalSnapshots} rows'),
+                _row('ML Candle Deltas (1m)', '${s.candleDeltaCount} candles'),
                 _row('Subscribed WS Tokens',
                     '${s.subscribedTokens} / ${OptionChainRecorder.maxTokensPerConnection}'),
                 _row('Last Snapshot', lastTs),

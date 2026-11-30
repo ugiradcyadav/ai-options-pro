@@ -10,6 +10,7 @@ import '../engine/microstructure_engine.dart';
 import 'angel_smartapi_engine.dart';
 import 'angel_ws_streamer.dart';
 import 'forever_db.dart';
+import '../core/background_feed_service.dart';
 import 'instrument_master_service.dart';
 import 'option_chain_recorder.dart';
 
@@ -260,43 +261,44 @@ class MarketDataEngine implements MarketDataProvider {
       AngelSmartApiEngine.spotTokenForIndex(UnderlyingIndex.sensex),
     ];
 
-    final foTokens = <String>[];
+    final mergedByExch = <int, Set<String>>{
+      AngelWsStreamer.exchNseCm: nseSpotTokens.toSet(),
+      AngelWsStreamer.exchBseCm: bseSpotTokens.toSet(),
+    };
+
+    // Subscribe near-month futures for all 4 indices (4 tokens)
+    final master = InstrumentMasterService.instance;
+    if (master.isLoaded) {
+      for (final u in UnderlyingIndex.values) {
+        final fut = master.getNearestFutureForIndex(u);
+        if (fut != null && fut.securityId.isNotEmpty) {
+          mergedByExch.putIfAbsent(u.wsFoExchType, () => <String>{}).add(fut.securityId);
+        }
+      }
+    }
+
+    // Subscribe ONLY active index option chain (ATM +/- 10 = max 42 tokens -> rock-solid <200ms WS)
+    final activeFo = mergedByExch.putIfAbsent(index.wsFoExchType, () => <String>{});
     for (int i = 0; i < rows.length; i++) {
       final r = rows[i];
-      if (r.offset.abs() > 8) continue;
+      if (r.offset.abs() > 10) continue;
       if (r.ceSecurityId.isNotEmpty) {
-        foTokens.add(r.ceSecurityId);
+        activeFo.add(r.ceSecurityId);
         _optionTokenMap[r.ceSecurityId] =
             _OptionTokenTarget(index: index, rowIndex: i, isCall: true);
       }
       if (r.peSecurityId.isNotEmpty) {
-        foTokens.add(r.peSecurityId);
+        activeFo.add(r.peSecurityId);
         _optionTokenMap[r.peSecurityId] =
             _OptionTokenTarget(index: index, rowIndex: i, isCall: false);
       }
     }
 
-    // T9: Merge NIFTY 50 & SENSEX ATM +/- 8 x 3 expiries recorder tokens under 1,000-token cap
-    final mergedByExch = <int, Set<String>>{
-      AngelWsStreamer.exchNseCm: nseSpotTokens.toSet(),
-      AngelWsStreamer.exchBseCm: bseSpotTokens.toSet(),
-    };
-    if (foTokens.isNotEmpty) {
-      mergedByExch.putIfAbsent(index.wsFoExchType, () => <String>{}).addAll(foTokens);
-    }
-    int currentCount = 0;
-    mergedByExch.forEach((_, s) => currentCount += s.length);
-    final recTokens = OptionChainRecorder.instance.buildSubscriptionTokensByExchange(
-      spotPrices: spotPrices,
-      reservedTokens: currentCount,
+    OptionChainRecorder.instance.registerDisplayedContracts(
+      index: index,
+      expiryIso: selectedExpiry[index] ?? '',
+      rows: rows,
     );
-    recTokens.forEach((exch, list) {
-      final target = mergedByExch.putIfAbsent(exch, () => <String>{});
-      for (final tok in list) {
-        if (currentCount >= OptionChainRecorder.maxTokensPerConnection) break;
-        if (target.add(tok)) currentCount++;
-      }
-    });
 
     final subMap = <int, List<String>>{};
     final sigBuf = StringBuffer()
@@ -690,6 +692,129 @@ class MarketDataEngine implements MarketDataProvider {
     return (worst / 1000.0).ceil().clamp(0, 999);
   }
 
+  Timer? _minuteCloseTimer;
+  int _lastDeltaCloseMinuteBucket = -1;
+  int _lastAllSpotsRestMs = 0;
+
+  void _startMinuteCloseDeltaTimer() {
+    _minuteCloseTimer?.cancel();
+    _minuteCloseTimer = Timer.periodic(const Duration(seconds: 2), (_) {
+      if (_isPaused) return;
+      final nowMs = DateTime.now().millisecondsSinceEpoch;
+      final curBucket = nowMs ~/ 60000;
+      if (_lastDeltaCloseMinuteBucket == -1) {
+        _lastDeltaCloseMinuteBucket = curBucket;
+        return;
+      }
+      if (curBucket > _lastDeltaCloseMinuteBucket) {
+        _lastDeltaCloseMinuteBucket = curBucket;
+        _recomputeDeltasAtMinuteClose(nowMs);
+        unawaited(OptionChainRecorder.instance.flushCompletedCandles());
+      }
+    });
+  }
+
+  /// Calculates Greek Delta (and IV/Gamma/Theta/Vega) strictly on 1-minute candle close (zero tick lag).
+  void _recomputeDeltasAtMinuteClose(int nowMs) {
+    bool updatedAny = false;
+    for (final idx in UnderlyingIndex.values) {
+      final rows = optionChainRows[idx];
+      final spot = spotPrices[idx] ?? 0.0;
+      final exp = selectedExpiry[idx] ?? '';
+      if (rows == null || rows.isEmpty || spot <= 0 || exp.isEmpty) continue;
+      for (int i = 0; i < rows.length; i++) {
+        final r = rows[i];
+        final ceG = r.ceLtp > 0
+            ? OptionChainRecorder.computeOptionGreeks(
+                spot: spot,
+                strike: r.strike.toDouble(),
+                optionPrice: r.ceLtp,
+                expiryIso: exp,
+                isCall: true,
+                nowMs: nowMs,
+              )
+            : null;
+        final peG = r.peLtp > 0
+            ? OptionChainRecorder.computeOptionGreeks(
+                spot: spot,
+                strike: r.strike.toDouble(),
+                optionPrice: r.peLtp,
+                expiryIso: exp,
+                isCall: false,
+                nowMs: nowMs,
+              )
+            : null;
+        if (ceG != null || peG != null) {
+          rows[i] = r.copyWith(
+            ceIv: ceG?.iv,
+            ceDelta: ceG?.delta,
+            ceGamma: ceG?.gamma,
+            ceTheta: ceG?.theta,
+            ceVega: ceG?.vega,
+            peIv: peG?.iv,
+            peDelta: peG?.delta,
+            peGamma: peG?.gamma,
+            peTheta: peG?.theta,
+            peVega: peG?.vega,
+          );
+          updatedAny = true;
+        }
+      }
+    }
+    if (updatedAny) _scheduleUiNotify();
+  }
+
+  Future<void> _refreshAllFourIndexSpotsIfNeeded(int nowMs) async {
+    if (nowMs - _lastAllSpotsRestMs < 5000) return;
+    final missingAny = UnderlyingIndex.values.any((u) => (spotPrices[u] ?? 0.0) <= 0);
+    if (!missingAny && AngelWsStreamer.instance.isConnected) return;
+    _lastAllSpotsRestMs = nowMs;
+    try {
+      final quotes = await AngelSmartApiEngine.instance.fetchMultiExchangeQuotes({
+        'NSE': [
+          AngelSmartApiEngine.spotTokenForIndex(UnderlyingIndex.nifty50),
+          AngelSmartApiEngine.spotTokenForIndex(UnderlyingIndex.bankNifty),
+          AngelSmartApiEngine.spotTokenForIndex(UnderlyingIndex.finNifty),
+        ],
+        'BSE': [
+          AngelSmartApiEngine.spotTokenForIndex(UnderlyingIndex.sensex),
+        ],
+      });
+      for (final q in quotes) {
+        final tok = (q['symbolToken'] ?? '').toString();
+        final idx = _spotTokenToIndex[tok];
+        final ltp = (q['ltp'] as num?)?.toDouble() ?? 0.0;
+        if (idx != null && ltp > 0) {
+          spotPrices[idx] = ltp;
+          spotQuoteTimestampMs[idx] = nowMs;
+          final closeP = (q['close'] as num?)?.toDouble() ?? 0.0;
+          if (closeP > 0) {
+            spotChangePct[idx] = ((ltp - closeP) / closeP) * 100.0;
+          }
+          OptionChainRecorder.instance.updateSpotPrice(idx, ltp, nowMs);
+        }
+      }
+      _scheduleUiNotify();
+    } catch (_err, _st) {
+      AppErrorLogger.record('market_data_engine', _err, _st);
+    }
+  }
+
+  void ensureLiveOnResume() {
+    _isPaused = false;
+    OptionChainRecorder.instance.resume();
+    if (AngelSmartApiEngine.instance.isConfigured) {
+      unawaited(BackgroundFeedService.start());
+      if (!AngelWsStreamer.instance.isConnected) {
+        unawaited(_connectAngelWebSocket());
+      } else {
+        _syncWsSubscriptions(activeStreamingIndex);
+      }
+      if (_pollTimer == null) _startHighFrequencyStreamer();
+      if (_minuteCloseTimer == null) _startMinuteCloseDeltaTimer();
+    }
+  }
+
   void pauseFeed() {
     _isPaused = true;
     _pollTimer?.cancel();
@@ -712,6 +837,8 @@ class MarketDataEngine implements MarketDataProvider {
 
   void _startHighFrequencyStreamer() {
     unawaited(OptionChainRecorder.instance.initializeAndStart());
+    unawaited(BackgroundFeedService.start());
+    _startMinuteCloseDeltaTimer();
     _pollTimer?.cancel();
     _pollTimer = Timer.periodic(highFreqRefreshInterval, (_) async {
       if (_isPaused) return;
@@ -725,6 +852,7 @@ class MarketDataEngine implements MarketDataProvider {
       final targetIdx = activeStreamingIndex;
       final beforeRowTs = _maxChainReceivedAtMs(targetIdx);
       try {
+        unawaited(_refreshAllFourIndexSpotsIfNeeded(nowMs));
         await fetchOptionChainSnapshot(targetIdx);
         final afterRowTs = _maxChainReceivedAtMs(targetIdx);
         if (afterRowTs > beforeRowTs) {
@@ -750,6 +878,9 @@ class MarketDataEngine implements MarketDataProvider {
     _pollTimer = null;
     _uiNotifyTimer?.cancel();
     _uiNotifyTimer = null;
+    _minuteCloseTimer?.cancel();
+    _minuteCloseTimer = null;
+    unawaited(BackgroundFeedService.stop());
     OptionChainRecorder.instance.disposeRecorder();
     unawaited(AngelWsStreamer.instance.disconnect());
   }

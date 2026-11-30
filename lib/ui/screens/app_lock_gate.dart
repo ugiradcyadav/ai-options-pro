@@ -2,10 +2,11 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:local_auth/local_auth.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 import '../../core/app_error_logger.dart';
 import '../theme/quant_theme.dart';
 
-/// T8: Enforces biometric / device-PIN authentication on cold launch and app resume.
+/// Optional Biometric / Device-PIN App Lock controlled from More -> Settings (default OFF).
 class AppLockGate extends StatefulWidget {
   final Widget child;
 
@@ -13,6 +14,30 @@ class AppLockGate extends StatefulWidget {
     super.key,
     required this.child,
   });
+
+  static const String _kPrefKey = 'sadhu_biometric_lock_enabled_v1';
+  static final ValueNotifier<bool> enabledNotifier = ValueNotifier<bool>(false);
+
+  static bool get isEnabled => enabledNotifier.value;
+
+  static Future<void> loadPreference() async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      enabledNotifier.value = prefs.getBool(_kPrefKey) ?? false;
+    } catch (_err, _st) {
+      AppErrorLogger.record('app_lock_gate', _err, _st);
+    }
+  }
+
+  static Future<void> setEnabled(bool value) async {
+    enabledNotifier.value = value;
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setBool(_kPrefKey, value);
+    } catch (_err, _st) {
+      AppErrorLogger.record('app_lock_gate', _err, _st);
+    }
+  }
 
   @override
   State<AppLockGate> createState() => _AppLockGateState();
@@ -32,13 +57,32 @@ class _AppLockGateState extends State<AppLockGate> with WidgetsBindingObserver {
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      unawaited(_authenticate());
-    });
+    AppLockGate.enabledNotifier.addListener(_onToggleChanged);
+    if (!AppLockGate.isEnabled) {
+      _unlocked = true;
+      _hasUnlockedOnce = true;
+    } else {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (AppLockGate.isEnabled) unawaited(_authenticate());
+      });
+    }
+  }
+
+  void _onToggleChanged() {
+    if (!mounted) return;
+    if (!AppLockGate.isEnabled) {
+      setState(() {
+        _unlocked = true;
+        _hasUnlockedOnce = true;
+      });
+    } else {
+      setState(() {});
+    }
   }
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (!AppLockGate.isEnabled) return;
     if (state == AppLifecycleState.paused ||
         state == AppLifecycleState.hidden) {
       if (!_authInProgress && _unlocked && mounted) {
@@ -57,12 +101,13 @@ class _AppLockGateState extends State<AppLockGate> with WidgetsBindingObserver {
 
   @override
   void dispose() {
+    AppLockGate.enabledNotifier.removeListener(_onToggleChanged);
     WidgetsBinding.instance.removeObserver(this);
     super.dispose();
   }
 
   Future<void> _authenticate() async {
-    if (_authInProgress || !mounted) return;
+    if (!AppLockGate.isEnabled || _authInProgress || !mounted) return;
     setState(() {
       _authInProgress = true;
       _deviceLockMissing = false;
@@ -133,6 +178,9 @@ class _AppLockGateState extends State<AppLockGate> with WidgetsBindingObserver {
 
   @override
   Widget build(BuildContext context) {
+    if (!AppLockGate.isEnabled) {
+      return widget.child;
+    }
     if (!_hasUnlockedOnce) {
       return _buildLockShield();
     }

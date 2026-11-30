@@ -33,6 +33,7 @@ Future<void> main() async {
 Future<void> _bootstrapOnDevice() async {
   try {
     await ForeverDatabase.instance.database;
+    await AppLockGate.loadPreference();
     await StatutoryCostService.instance.load();
     await StrategySettingsEngine.instance.load();
     await globalAppState.initialize();
@@ -218,13 +219,13 @@ class _MainTerminalShellState extends State<MainTerminalShell>
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
-    if (state == AppLifecycleState.paused ||
-        state == AppLifecycleState.detached) {
-      widget.appState.pauseRuntime();
-      MarketDataEngine.instance.pauseFeed();
+    // Keep live WebSocket, 1m candle recording & Trailing SL alive when minimized
+    if (state == AppLifecycleState.paused) {
+      unawaited(BackgroundFeedService.start());
     } else if (state == AppLifecycleState.resumed) {
-      MarketDataEngine.instance.resumeFeed();
-      widget.appState.resumeRuntime();
+      MarketDataEngine.instance.ensureLiveOnResume();
+    } else if (state == AppLifecycleState.detached) {
+      unawaited(BackgroundFeedService.stop());
     }
   }
 

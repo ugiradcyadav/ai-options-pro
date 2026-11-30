@@ -15,6 +15,7 @@ import '../widgets/phase3_control_dialogs.dart';
 import '../widgets/v2_control_dialogs.dart';
 import 'ai_model_lab_screen.dart';
 import 'api_setup_screen.dart';
+import 'app_lock_gate.dart';
 import 'backtest_screen.dart';
 
 class SettingsScreen extends StatefulWidget {
@@ -293,6 +294,26 @@ class _SettingsScreenState extends State<SettingsScreen> {
               padding: EdgeInsets.zero,
               child: Column(
                 children: [
+                  ValueListenableBuilder<bool>(
+                    valueListenable: AppLockGate.enabledNotifier,
+                    builder: (_, enabled, __) => Container(
+                      decoration: const BoxDecoration(
+                        border: Border(bottom: BorderSide(color: QuantTheme.border, width: 0.6)),
+                      ),
+                      child: SwitchListTile(
+                        dense: true,
+                        secondary: const Icon(Icons.fingerprint_rounded, size: 20, color: QuantTheme.headerNavy),
+                        title: Text('Biometric App Lock', style: QuantTheme.heading(size: 12)),
+                        subtitle: Text(
+                          enabled ? 'ON — Fingerprint / PIN required on launch & resume' : 'OFF — Direct entry without repeated unlock prompts',
+                          style: QuantTheme.label(size: 10),
+                        ),
+                        activeColor: QuantTheme.headerNavy,
+                        value: enabled,
+                        onChanged: (v) => AppLockGate.setEnabled(v),
+                      ),
+                    ),
+                  ),
                   _tile(Icons.tune, 'Strategy Settings',
                       'OI lots, volume, IV band, target %, SL %, time exit', () {
                     V2ControlDialogs.openStrategySettingsSheet(context);
@@ -310,7 +331,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                   _tile(
                     Icons.fiber_smart_record_outlined,
                     'Option Chain Recorder (T9)',
-                    'NIFTY 50 & SENSEX ATM ±8 × 3 exp • ${OptionChainRecorder.instance.intervalMinutes}m interval',
+                    'All 4 indices full chain + 1m ML delta candles • ${OptionChainRecorder.instance.intervalMinutes}m interval',
                     () {
                       Phase3ControlDialogs.openChainRecorderSheet(context);
                     },

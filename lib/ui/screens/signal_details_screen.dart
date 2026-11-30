@@ -184,7 +184,7 @@ class _SignalDetailsScreenState extends State<SignalDetailsScreen> {
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  Text('DIAGNOSTICS & REAL OPTION GREEKS',
+                  Text('WHY THIS TRADE • DIAGNOSTICS Text('DIAGNOSTICS & REAL OPTION GREEKS', GREEKS',
                       style: QuantTheme.heading(size: 12)),
                   const Divider(color: QuantTheme.border, height: 14),
                   ...sig.reasons.map((r) => Padding(

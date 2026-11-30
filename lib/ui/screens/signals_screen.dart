@@ -9,6 +9,7 @@ import '../../engine/backtest_engine.dart';
 import '../../engine/strategy_settings.dart';
 import '../../state/app_state.dart';
 import '../theme/quant_theme.dart';
+import '../widgets/why_trade_card.dart';
 import 'signal_details_screen.dart';
 
 class SignalsScreen extends StatefulWidget {
@@ -233,6 +234,13 @@ class _SignalsScreenState extends State<SignalsScreen> {
             ),
             const SizedBox(height: 10),
 
+              if (sig != null) ...[
+                WhyTradeDecisionCard(
+                  signal: sig,
+                  chainRows: MarketDataEngine.instance.optionChainRows[idx] ?? const [],
+                ),
+                const SizedBox(height: 10),
+              ],
             // Independent Strategy Validation vs Risk Validation Decision Trace
             QuantPanel(
               child: Column(

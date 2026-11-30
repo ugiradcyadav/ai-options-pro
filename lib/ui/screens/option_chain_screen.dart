@@ -631,11 +631,19 @@ class _OptionChainScreenState extends State<OptionChainScreen> {
                                 mainAxisAlignment:
                                     MainAxisAlignment.spaceBetween,
                                 children: [
-                                  Text(
-                                    '₹${r.ceLtp.toStringAsFixed(2)}',
-                                    style: QuantTheme.mono(
-                                        size: 12, weight: FontWeight.w800),
-                                  ),
+                                      Column(
+                                        crossAxisAlignment: CrossAxisAlignment.start,
+                                        children: [
+                                          Text(
+                                            '₹${r.ceLtp.toStringAsFixed(2)}',
+                                            style: QuantTheme.mono(size: 12, weight: FontWeight.w800),
+                                          ),
+                                          Text(
+0}${r.ceDelta.toStringAsFixed(2)}',
+                                            style: QuantTheme.mono(size: 8.5, color: QuantTheme.accent, weight: FontWeight.w700),
+                                          ),
+                                        ],
+                                      ),
                                   Text(
                                     '${r.ceOi}L ${r.ceOiChange15m != null ? "(${r.ceOiChange15m! >= 0 ? "+" : ""}${r.ceOiChange15m})" : ""}',
                                     style: QuantTheme.mono(
@@ -745,11 +753,19 @@ class _OptionChainScreenState extends State<OptionChainScreen> {
                                         size: 9,
                                         color: QuantTheme.textSecondary),
                                   ),
-                                  Text(
-                                    '₹${r.peLtp.toStringAsFixed(2)}',
-                                    style: QuantTheme.mono(
-                                        size: 12, weight: FontWeight.w800),
-                                  ),
+                                      Column(
+                                        crossAxisAlignment: CrossAxisAlignment.end,
+                                        children: [
+                                          Text(
+                                            '₹${r.peLtp.toStringAsFixed(2)}',
+                                            style: QuantTheme.mono(size: 12, weight: FontWeight.w800),
+                                          ),
+                                          Text(
+                                            'Δ ${r.peDelta.toStringAsFixed(2)}',
+                                            style: QuantTheme.mono(size: 8.5, color: QuantTheme.accent, weight: FontWeight.w700),
+                                          ),
+                                        ],
+                                      ),
                                 ],
                               ),
                               const SizedBox(height: 4),

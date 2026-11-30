@@ -64,6 +64,7 @@ jobs:
           sed -i 's/compileSdk = .*/compileSdk = 35/; s/compileSdkVersion .*/compileSdkVersion 35/' android/app/build.gradle
           grep -E "distributionUrl|com.android.application|kotlin.android|compileSdk" android/gradle/wrapper/gradle-wrapper.properties android/settings.gradle android/app/build.gradle
           python3 -c "import PIL" 2>/dev/null || python3 -m pip install --quiet pillow
+          python3 .github/patch_android_bg_service.py
           python3 .github/generate_icon.py
 
       - name: Install Dependencies & Run Acceptance Tests
