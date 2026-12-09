@@ -269,11 +269,184 @@ class KronosMiniNativeRunner(private val context: Context) {
 }
 """
 
+ALERT_SOUND_TEMPLATE = """package __PKG__
+
+import android.content.Context
+import android.media.AudioAttributes
+import android.media.AudioManager
+import android.media.MediaPlayer
+import android.media.ToneGenerator
+import android.os.Build
+import android.os.Handler
+import android.os.Looper
+import android.os.VibrationEffect
+import android.os.Vibrator
+import android.os.VibratorManager
+import java.io.File
+
+class AlertSoundNativePlayer(private val context: Context) {
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private var mediaPlayer: MediaPlayer? = null
+    private var toneGenerator: ToneGenerator? = null
+    private var stopRunnable: Runnable? = null
+    private var prevAlarmVolume: Int? = null
+
+    @Synchronized
+    fun stop() {
+        stopRunnable?.let { mainHandler.removeCallbacks(it) }
+        stopRunnable = null
+        try {
+            mediaPlayer?.let { mp ->
+                if (mp.isPlaying) mp.stop()
+                mp.reset()
+                mp.release()
+            }
+        } catch (_: Exception) {
+        }
+        mediaPlayer = null
+
+        try {
+            toneGenerator?.stopTone()
+            toneGenerator?.release()
+        } catch (_: Exception) {
+        }
+        toneGenerator = null
+
+        restoreAlarmVolume()
+    }
+
+    private fun ensureAudibleAlarmVolumeIfNeeded(bypassSilent: Boolean) {
+        if (!bypassSilent) return
+        try {
+            val am = context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager ?: return
+            val cur = am.getStreamVolume(AudioManager.STREAM_ALARM)
+            val maxVol = am.getStreamMaxVolume(AudioManager.STREAM_ALARM)
+            val minTarget = (maxVol * 0.70).toInt().coerceAtLeast(1)
+            if (cur < minTarget) {
+                prevAlarmVolume = cur
+                am.setStreamVolume(AudioManager.STREAM_ALARM, minTarget, 0)
+            }
+        } catch (_: Exception) {
+            prevAlarmVolume = null
+        }
+    }
+
+    private fun restoreAlarmVolume() {
+        val saved = prevAlarmVolume ?: return
+        prevAlarmVolume = null
+        try {
+            val am = context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager ?: return
+            am.setStreamVolume(AudioManager.STREAM_ALARM, saved, 0)
+        } catch (_: Exception) {
+        }
+    }
+
+    private fun vibratePattern(slot: String) {
+        try {
+            val pattern = when (slot) {
+                "buy_ce" -> longArrayOf(0, 180, 90, 260)
+                "buy_pe" -> longArrayOf(0, 280, 90, 160, 90, 280)
+                "pre_spike" -> longArrayOf(0, 110, 70, 110, 70, 220)
+                else -> longArrayOf(0, 200, 100, 200)
+            }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                val vm = context.getSystemService(Context.VIBRATOR_MANAGER_SERVICE) as? VibratorManager
+                vm?.defaultVibrator?.vibrate(VibrationEffect.createWaveform(pattern, -1))
+            } else {
+                @Suppress("DEPRECATION")
+                val vib = context.getSystemService(Context.VIBRATOR_SERVICE) as? Vibrator
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                    vib?.vibrate(VibrationEffect.createWaveform(pattern, -1))
+                } else {
+                    @Suppress("DEPRECATION")
+                    vib?.vibrate(pattern, -1)
+                }
+            }
+        } catch (_: Exception) {
+        }
+    }
+
+    @Synchronized
+    fun playAlert(
+        slot: String,
+        filePath: String?,
+        bypassSilent: Boolean,
+        vibrate: Boolean,
+        maxDurationMs: Long
+    ): Map<String, Any> {
+        stop()
+        val safeMaxMs = maxDurationMs.coerceIn(1500L, 8000L)
+        if (vibrate) vibratePattern(slot)
+        ensureAudibleAlarmVolumeIfNeeded(bypassSilent)
+
+        val f = if (!filePath.isNullOrBlank()) File(filePath) else null
+        if (f != null && f.exists() && f.length() > 128L) {
+            return try {
+                val usage = if (bypassSilent) {
+                    AudioAttributes.USAGE_ALARM
+                } else {
+                    AudioAttributes.USAGE_NOTIFICATION_EVENT
+                }
+                val attrs = AudioAttributes.Builder()
+                    .setUsage(usage)
+                    .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
+                    .build()
+                val mp = MediaPlayer()
+                mp.setAudioAttributes(attrs)
+                mp.setDataSource(f.absolutePath)
+                mp.setOnCompletionListener {
+                    mainHandler.post { stop() }
+                }
+                mp.setOnErrorListener { _, _, _ ->
+                    mainHandler.post { stop() }
+                    true
+                }
+                mp.prepare()
+                mp.start()
+                mediaPlayer = mp
+
+                val cutTask = Runnable { stop() }
+                stopRunnable = cutTask
+                mainHandler.postDelayed(cutTask, safeMaxMs)
+                mapOf("ok" to true, "mode" to "CUSTOM_MP3", "maxMs" to safeMaxMs)
+            } catch (e: Exception) {
+                playFallbackTone(slot, bypassSilent, safeMaxMs.coerceAtMost(2400L))
+                mapOf("ok" to true, "mode" to "FALLBACK_TONE", "note" to (e.message ?: "MP3 decode error"))
+            }
+        }
+
+        playFallbackTone(slot, bypassSilent, safeMaxMs.coerceAtMost(2200L))
+        return mapOf("ok" to true, "mode" to "BUILTIN_TONE")
+    }
+
+    private fun playFallbackTone(slot: String, bypassSilent: Boolean, durationMs: Long) {
+        try {
+            val stream = if (bypassSilent) AudioManager.STREAM_ALARM else AudioManager.STREAM_NOTIFICATION
+            val tone = when (slot) {
+                "buy_ce" -> ToneGenerator.TONE_CDMA_ALERT_CALL_GUARD
+                "buy_pe" -> ToneGenerator.TONE_CDMA_ABBR_ALERT
+                "pre_spike" -> ToneGenerator.TONE_CDMA_PIP
+                else -> ToneGenerator.TONE_PROP_BEEP2
+            }
+            val tg = ToneGenerator(stream, 95)
+            toneGenerator = tg
+            tg.startTone(tone, durationMs.toInt())
+            val cutTask = Runnable { stop() }
+            stopRunnable = cutTask
+            mainHandler.postDelayed(cutTask, durationMs + 150L)
+        } catch (_: Exception) {
+            restoreAlarmVolume()
+        }
+    }
+}
+"""
+
 MAIN_TEMPLATE = """package __PKG__
 
 import android.app.Activity
 import android.content.ContentValues
 import android.content.Intent
+import android.media.MediaMetadataRetriever
 import android.os.Build
 import android.os.Environment
 import android.provider.MediaStore
@@ -290,15 +463,21 @@ class MainActivity : FlutterFragmentActivity() {
     private val bgChannelName = "com.sadhuai.trading/bg_feed"
     private val kronosChannelName = "com.sadhuai.trading/kronos_mini"
     private val vaultChannelName = "com.sadhuai.trading/vault_io"
+    private val soundChannelName = "com.sadhuai.trading/alert_sound"
     private val reqPickVault = 4192
+    private val reqPickAudio = 4193
 
     private val ioExecutor = Executors.newSingleThreadExecutor()
     private var kronosRunner: KronosMiniNativeRunner? = null
+    private var soundPlayer: AlertSoundNativePlayer? = null
     private var pendingVaultPickResult: MethodChannel.Result? = null
+    private var pendingAudioPickResult: MethodChannel.Result? = null
+    private var pendingAudioSlot: String = "buy_ce"
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
         kronosRunner = KronosMiniNativeRunner(applicationContext)
+        soundPlayer = AlertSoundNativePlayer(applicationContext)
 
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, bgChannelName)
             .setMethodCallHandler { call, result ->
@@ -382,6 +561,68 @@ class MainActivity : FlutterFragmentActivity() {
                     else -> result.notImplemented()
                 }
             }
+
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, soundChannelName)
+            .setMethodCallHandler { call, result ->
+                when (call.method) {
+                    "play" -> {
+                        val slot = call.argument<String>("slot") ?: "buy_ce"
+                        val filePath = call.argument<String>("filePath")
+                        val bypassSilent = call.argument<Boolean>("bypassSilent") ?: true
+                        val vibrate = call.argument<Boolean>("vibrate") ?: true
+                        val maxDurationMs = (call.argument<Number>("maxDurationMs")?.toLong()) ?: 8000L
+                        val out = soundPlayer?.playAlert(slot, filePath, bypassSilent, vibrate, maxDurationMs)
+                            ?: mapOf("ok" to false, "error" to "Player uninitialized")
+                        result.success(out)
+                    }
+                    "stop" -> {
+                        soundPlayer?.stop()
+                        result.success(true)
+                    }
+                    "deleteSlotFile" -> {
+                        val filePath = call.argument<String>("filePath") ?: ""
+                        try {
+                            if (filePath.isNotEmpty()) {
+                                val f = File(filePath)
+                                if (f.exists()) f.delete()
+                            }
+                            result.success(true)
+                        } catch (_: Exception) {
+                            result.success(false)
+                        }
+                    }
+                    "pickAudioFile" -> {
+                        if (pendingAudioPickResult != null) {
+                            result.success(mapOf("ok" to false, "error" to "Audio picker already active"))
+                            return@setMethodCallHandler
+                        }
+                        pendingAudioSlot = (call.argument<String>("slot") ?: "buy_ce")
+                            .replace(Regex("[^a-zA-Z0-9_]"), "")
+                        pendingAudioPickResult = result
+                        try {
+                            val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+                                addCategory(Intent.CATEGORY_OPENABLE)
+                                type = "audio/*"
+                                putExtra(
+                                    Intent.EXTRA_MIME_TYPES,
+                                    arrayOf("audio/mpeg", "audio/mp3", "audio/wav", "audio/ogg", "audio/*")
+                                )
+                            }
+                            @Suppress("DEPRECATION")
+                            startActivityForResult(intent, reqPickAudio)
+                        } catch (e: Exception) {
+                            pendingAudioPickResult = null
+                            result.success(mapOf("ok" to false, "error" to (e.message ?: "Audio picker launch failed")))
+                        }
+                    }
+                    else -> result.notImplemented()
+                }
+            }
+    }
+
+    override fun onDestroy() {
+        soundPlayer?.stop()
+        super.onDestroy()
     }
 
     private fun saveFileToDownloads(srcPath: String, fileName: String): Map<String, Any> {
@@ -437,6 +678,70 @@ class MainActivity : FlutterFragmentActivity() {
     @Suppress("DEPRECATION")
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
+
+        if (requestCode == reqPickAudio) {
+            val cb = pendingAudioPickResult ?: return
+            pendingAudioPickResult = null
+            if (resultCode != Activity.RESULT_OK || data?.data == null) {
+                cb.success(mapOf("ok" to false, "cancelled" to true))
+                return
+            }
+            val uri = data.data!!
+            val slot = pendingAudioSlot
+            ioExecutor.execute {
+                try {
+                    var displayName = "${slot}_alert.mp3"
+                    contentResolver.query(uri, null, null, null, null)?.use { cursor ->
+                        val nameIdx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                        if (nameIdx >= 0 && cursor.moveToFirst()) {
+                            displayName = cursor.getString(nameIdx) ?: displayName
+                        }
+                    }
+                    val dir = File(filesDir, "sadhu_alert_sounds")
+                    if (!dir.exists()) dir.mkdirs()
+                    val dst = File(dir, "slot_${slot}.mp3")
+                    contentResolver.openInputStream(uri)?.use { input ->
+                        FileOutputStream(dst).use { output -> input.copyTo(output) }
+                    } ?: run {
+                        runOnUiThread {
+                            cb.success(mapOf("ok" to false, "error" to "Cannot read selected audio file"))
+                        }
+                        return@execute
+                    }
+                    if (dst.length() > 5L * 1024L * 1024L) {
+                        dst.delete()
+                        runOnUiThread {
+                            cb.success(mapOf("ok" to false, "error" to "Audio file too large (>5 MB). Pick a 4-8s MP3 clip."))
+                        }
+                        return@execute
+                    }
+                    var durationMs = 0L
+                    try {
+                        val mmr = MediaMetadataRetriever()
+                        mmr.setDataSource(dst.absolutePath)
+                        durationMs = mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: 0L
+                        mmr.release()
+                    } catch (_: Exception) {
+                    }
+                    runOnUiThread {
+                        cb.success(
+                            mapOf(
+                                "ok" to true,
+                                "path" to dst.absolutePath,
+                                "name" to displayName,
+                                "durationMs" to durationMs
+                            )
+                        )
+                    }
+                } catch (e: Exception) {
+                    runOnUiThread {
+                        cb.success(mapOf("ok" to false, "error" to (e.message ?: "Audio import failed")))
+                    }
+                }
+            }
+            return
+        }
+
         if (requestCode != reqPickVault) return
         val cb = pendingVaultPickResult ?: return
         pendingVaultPickResult = null
@@ -489,6 +794,9 @@ with open(os.path.join(pkg_dir, "LiveFeedForegroundService.kt"), "w") as f:
 with open(os.path.join(pkg_dir, "KronosMiniNativeRunner.kt"), "w") as f:
     f.write(KRONOS_TEMPLATE.replace("__PKG__", pkg))
 
+with open(os.path.join(pkg_dir, "AlertSoundNativePlayer.kt"), "w") as f:
+    f.write(ALERT_SOUND_TEMPLATE.replace("__PKG__", pkg))
+
 with open(main_kt, "w") as f:
     f.write(MAIN_TEMPLATE.replace("__PKG__", pkg))
 
@@ -503,6 +811,7 @@ perms = [
     "android.permission.FOREGROUND_SERVICE_DATA_SYNC",
     "android.permission.WAKE_LOCK",
     "android.permission.POST_NOTIFICATIONS",
+    "android.permission.VIBRATE",
 ]
 for perm in perms:
     if perm not in manifest:
@@ -535,4 +844,4 @@ if "LiveFeedForegroundService" not in manifest:
 with open(manifest_path, "w") as f:
     f.write(manifest)
 
-print("Patched MainActivity.kt (bg_feed + kronos_mini + vault_io), LiveFeedForegroundService.kt & KronosMiniNativeRunner.kt.")
+print("Patched MainActivity.kt (bg_feed + kronos_mini + vault_io + alert_sound), AlertSoundNativePlayer.kt & AndroidManifest.xml.")

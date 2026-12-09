@@ -21,6 +21,7 @@ import 'package:ai_options_pro/engine/spot_candle_anomaly_engine.dart';
 import 'package:ai_options_pro/engine/behavioral_guardrails_engine.dart';
 import 'package:ai_options_pro/engine/buyer_edge_filters_engine.dart';
 import 'package:ai_options_pro/data/expiry_historical_backfill_engine.dart';
+import 'package:ai_options_pro/engine/signal_sound_alert_engine.dart';
 import 'package:ai_options_pro/data/instrument_master_service.dart';
 import 'package:ai_options_pro/engine/risk_engine.dart';
 import 'package:ai_options_pro/engine/statutory_cost_service.dart';
@@ -1454,6 +1455,64 @@ void main() {
       );
       expect(win.fromIst, equals('2026-12-03 09:15'));
       expect(win.toIst, equals('2026-12-07 10:30'));
+    });
+  });
+
+  group('Step 7: Silent-Bypass Custom MP3 Signal Sound Alerts', () {
+    test('Config JSON round-trip preserves 4 custom MP3 slots, silent bypass & 4-8s clip clamp', () {
+      final base = const SignalSoundAlertsConfig(
+        masterEnabled: true,
+        bypassSilentMode: true,
+        vibrateOnAlert: true,
+        maxClipDurationSec: 8,
+      ).withUpdatedSlot(
+        AlertSoundSlot.buyCe,
+        const SoundSlotConfig(
+          enabled: true,
+          customFilePath: '/data/sadhu_alert_sounds/slot_buy_ce.mp3',
+          customFileName: 'ce_rocket.mp3',
+          durationMs: 5400,
+        ),
+      );
+      final restored = SignalSoundAlertsConfig.fromJson(base.toJson());
+      expect(restored.bypassSilentMode, isTrue);
+      expect(restored.maxClipDurationSec, equals(8));
+      expect(restored.slotConfig(AlertSoundSlot.buyCe).customFileName, equals('ce_rocket.mp3'));
+      expect(restored.slotConfig(AlertSoundSlot.buyCe).hasCustomFile, isTrue);
+
+      final clamped = restored.copyWith(maxClipDurationSec: 25);
+      expect(clamped.maxClipDurationSec, equals(8));
+      final clampedLow = restored.copyWith(maxClipDurationSec: 1);
+      expect(clampedLow.maxClipDurationSec, equals(4));
+    });
+
+    test('Anti-spam deduplication suppresses repeated ticks & allows new events or expired cooldown', () {
+      final eng = SignalSoundAlertEngine.instance;
+      eng.resetForTest();
+      final t0 = DateTime.utc(2026, 12, 9, 4, 30).millisecondsSinceEpoch;
+
+      expect(
+        eng.shouldFireAlert(slot: AlertSoundSlot.buyCe, eventSignature: 'NIFTY|25500|CE', nowMs: t0),
+        isTrue,
+      );
+      eng.recordFiredForTest(AlertSoundSlot.buyCe, 'NIFTY|25500|CE', t0);
+
+      // Same event within 90s cooldown => suppressed
+      expect(
+        eng.shouldFireAlert(slot: AlertSoundSlot.buyCe, eventSignature: 'NIFTY|25500|CE', nowMs: t0 + 30000),
+        isFalse,
+      );
+      // Different strike after 12s => allowed
+      expect(
+        eng.shouldFireAlert(slot: AlertSoundSlot.buyCe, eventSignature: 'NIFTY|25550|CE', nowMs: t0 + 12000),
+        isTrue,
+      );
+      // Same strike after 95s cooldown expires => allowed
+      expect(
+        eng.shouldFireAlert(slot: AlertSoundSlot.buyCe, eventSignature: 'NIFTY|25500|CE', nowMs: t0 + 95000),
+        isTrue,
+      );
+      eng.resetForTest();
     });
   });
 }

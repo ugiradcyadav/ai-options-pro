@@ -22,6 +22,7 @@ import '../engine/mtf_strategy_engine.dart';
 import '../engine/regime_engine.dart';
 import '../engine/behavioral_guardrails_engine.dart';
 import '../engine/buyer_edge_filters_engine.dart';
+import '../engine/signal_sound_alert_engine.dart';
 import '../engine/spot_candle_anomaly_engine.dart';
 import '../engine/sadhu_ml_engine.dart';
 import '../engine/strategy_settings.dart';
@@ -443,6 +444,15 @@ class AppState extends ChangeNotifier {
       enforceBuyerEdgeFilters: true,
       historicalDailyIvs: ivHist,
     );
+
+    // Step 7: Fire Silent-Bypass Custom MP3 Alerts (anti-spam deduplicated)
+    if (currentSignal != null) {
+      unawaited(SignalSoundAlertEngine.instance.triggerForSignal(currentSignal!));
+    }
+    final _anom = spotAnomalies[selectedIndex];
+    if (_anom != null && _anom.isUnusual) {
+      unawaited(SignalSoundAlertEngine.instance.triggerForSpotAnomaly(_anom));
+    }
   }
 
   void _updateOpenPositionsLtp() {
