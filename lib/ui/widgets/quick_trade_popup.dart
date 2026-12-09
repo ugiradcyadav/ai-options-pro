@@ -5,6 +5,7 @@ import '../../core/models.dart';
 import '../../data/forever_db.dart';
 import '../../data/market_data_engine.dart';
 import '../../engine/kronos_mini_engine.dart';
+import '../../engine/pre_spike_institutional_engine.dart';
 import '../../engine/live_trade_bracket_manager.dart';
 import '../../engine/option_vwap_ema_engine.dart';
 import '../../engine/risk_engine.dart';
@@ -491,6 +492,26 @@ class _QuickTradeSheetState extends State<_QuickTradeSheet> {
                       child: Column(
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
+                          Builder(builder: (_) {
+                            final fp = PreSpikeInstitutionalEngine.instance
+                                .footprintsForContract(_token);
+                            if (fp.isEmpty) return const SizedBox.shrink();
+                            final top = fp.first;
+                            final isBull = top.type == InstitutionalFootprintType.instLong ||
+                                top.type == InstitutionalFootprintType.shortCovering;
+                            final c = isBull ? QuantTheme.positive : QuantTheme.negative;
+                            return Padding(
+                              padding: const EdgeInsets.only(bottom: 3),
+                              child: Text(
+                                '${top.priceTag} (${top.oiDelta >= 0 ? "+" : ""}${top.oiDelta} OI • Vol ${top.volRatio.toStringAsFixed(1)}x)',
+                                style: QuantTheme.mono(
+                                  size: 9,
+                                  color: c,
+                                  weight: FontWeight.w800,
+                                ),
+                              ),
+                            );
+                          }),
                           Text(
                             '${kronos.modelBadge}: ${kronos.bias.shortLabel} (${kronos.confidencePct.toStringAsFixed(0)}%) • ${kronos.regimeTag}',
                             style: QuantTheme.mono(

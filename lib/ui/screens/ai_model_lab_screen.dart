@@ -3,6 +3,7 @@ import 'package:intl/intl.dart' hide TextDirection;
 import '../../data/forever_db.dart';
 import '../../engine/ai_recalibration_engine.dart';
 import '../../engine/dataset_label_engine.dart';
+import '../../engine/kronos_mini_engine.dart';
 import '../../state/app_state.dart';
 import '../theme/quant_theme.dart';
 
@@ -23,6 +24,7 @@ class AiModelLabScreen extends StatefulWidget {
 class _AiModelLabScreenState extends State<AiModelLabScreen> {
   bool _recalibrating = false;
   int _totalBarsStored = 0;
+  Map<String, int> _preSpikeStats = const {'total_features': 0, 'labeled_pre_spikes': 0, 'institutional_footprints': 0};
 
   @override
   void initState() {
@@ -33,14 +35,20 @@ class _AiModelLabScreenState extends State<AiModelLabScreen> {
   Future<void> _loadCounts() async {
     final db = await ForeverDatabase.instance.database;
     final rows = await db.query('one_min_bars', columns: ['id']);
+    final ps = await ForeverDatabase.instance.loadLabeledPreSpikeStats();
+    await KronosMiniEngine.instance.loadCalibrationFromDb();
     if (!mounted) return;
-    setState(() => _totalBarsStored = rows.length);
+    setState(() {
+      _totalBarsStored = rows.length;
+      _preSpikeStats = ps;
+    });
   }
 
   Future<void> _runRecalibration() async {
     setState(() => _recalibrating = true);
     await AiRecalibrationEngine.instance
         .runLightweightFiveDayRecalibration(force: true);
+    await KronosMiniEngine.instance.recalibrateFromLedger();
     await _loadCounts();
     if (!mounted) return;
     setState(() => _recalibrating = false);
@@ -121,6 +129,43 @@ class _AiModelLabScreenState extends State<AiModelLabScreen> {
                 style: QuantTheme.label(size: 10, color: QuantTheme.textSecondary),
               ),
             ],
+          ),
+        ),
+        const SizedBox(height: 10),
+
+        QuantPanel(
+          child: ValueListenableBuilder<int>(
+            valueListenable: KronosMiniEngine.instance.statsNotifier,
+            builder: (context, _, __) {
+              final kCal = KronosMiniEngine.instance.calibration;
+              return Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text('Kronos 1m/5m Ledger & Pre-Spike Dataset',
+                      style: QuantTheme.heading(size: 12)),
+                  const Divider(color: QuantTheme.border, height: 14),
+                  _kvRow('Kronos Scored Predictions',
+                      '${kCal.totalScored} (1m: ${kCal.scored1m} | 5m: ${kCal.scored5m})'),
+                  _kvRow(
+                    'Kronos Hit-Rate (1m / 5m)',
+                    kCal.totalScored > 0
+                        ? '${kCal.hitRate1mPct.toStringAsFixed(1)}% / ${kCal.hitRate5mPct.toStringAsFixed(1)}%'
+                        : 'Collecting closed candles...',
+                    color: kCal.totalScored > 0
+                        ? QuantTheme.positive
+                        : QuantTheme.warning,
+                  ),
+                  _kvRow('Kronos Brier / Avg Error',
+                      '${kCal.avgBrierScore.toStringAsFixed(4)} / ±${kCal.avgAbsErrorPts.toStringAsFixed(1)} pts'),
+                  _kvRow('Platt Calibration (A / B)',
+                      '${kCal.plattA.toStringAsFixed(2)} / ${kCal.plattB.toStringAsFixed(2)}'),
+                  _kvRow('Pre-Spike 1m Feature Rows',
+                      '${_preSpikeStats['total_features'] ?? 0} (${_preSpikeStats['labeled_pre_spikes'] ?? 0} labeled spikes)'),
+                  _kvRow('Institutional Price-Point Labels',
+                      '${_preSpikeStats['institutional_footprints'] ?? 0} footprints'),
+                ],
+              );
+            },
           ),
         ),
         const SizedBox(height: 10),

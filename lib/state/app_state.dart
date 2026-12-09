@@ -17,6 +17,7 @@ import '../engine/backtest_engine.dart';
 import '../engine/execution_engine.dart';
 import '../engine/exit_manager.dart';
 import '../engine/journal_coach_engine.dart';
+import '../engine/kronos_mini_engine.dart';
 import '../engine/minor_intel_engine.dart';
 import '../engine/mtf_strategy_engine.dart';
 import '../engine/regime_engine.dart';
@@ -340,6 +341,13 @@ class AppState extends ChangeNotifier {
       optionType: 'SPOT',
       limit: 60,
     );
+
+    // Step 8: Kronos-mini 1m & 5m CLOSED-CANDLE prediction, auto-scoring & recalibration
+    unawaited(KronosMiniEngine.instance.processClosedSpotBars(
+      index: selectedIndex,
+      recentSpotBars: spotBars,
+      chainRows: rows,
+    ));
 
     // Detect unusual last closed spot candle (Absorption / Exhaustion / Liquidity Sweep)
     spotAnomalies[selectedIndex] = SpotCandleAnomalyEngine.analyze(

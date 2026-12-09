@@ -22,6 +22,7 @@ import 'package:ai_options_pro/engine/behavioral_guardrails_engine.dart';
 import 'package:ai_options_pro/engine/buyer_edge_filters_engine.dart';
 import 'package:ai_options_pro/data/expiry_historical_backfill_engine.dart';
 import 'package:ai_options_pro/engine/signal_sound_alert_engine.dart';
+import 'package:ai_options_pro/engine/pre_spike_institutional_engine.dart';
 import 'package:ai_options_pro/data/instrument_master_service.dart';
 import 'package:ai_options_pro/engine/risk_engine.dart';
 import 'package:ai_options_pro/engine/statutory_cost_service.dart';
@@ -1513,6 +1514,190 @@ void main() {
         isTrue,
       );
       eng.resetForTest();
+    });
+  });
+
+  group('Step 8: Kronos 1m/5m Candle-Close Scoring + Pre-Spike + Institutional Footprints', () {
+    test('Kronos aggregates closed 5m bars, scores predictions & recalibrates Platt + Regime Trust', () {
+      final baseMs = DateTime.utc(2026, 12, 9, 4, 0).millisecondsSinceEpoch;
+      final bars1m = <OneMinEnrichedBar>[];
+      for (int i = 0; i < 15; i++) {
+        final p = 25500.0 + i * 3.0;
+        bars1m.add(OneMinEnrichedBar(
+          timestampMs: baseMs + i * 60000,
+          contractId: 'SPOT_NIFTY',
+          indexName: 'NIFTY 50',
+          expiry: '2026-12-10',
+          strike: 0,
+          optionType: 'SPOT',
+          strikeOffset: 0,
+          underlyingSpot: p,
+          open: p - 1.0,
+          high: p + 2.0,
+          low: p - 2.0,
+          close: p,
+          intervalVolume: 1200,
+          absoluteOi: 0,
+          delta: 1.0,
+          gamma: 0.0,
+          theta: 0.0,
+          vega: 0.0,
+        ));
+      }
+      final bars5m = KronosMiniEngine.aggregateClosed5mBars(bars1m);
+      expect(bars5m.length, equals(3));
+
+      // Score synthetic 1m + 5m predictions (high accuracy in EXPANSION_UP, poor in COMPRESSION)
+      final scored = <KronosScoredRecord>[];
+      for (int i = 0; i < 12; i++) {
+        scored.add(KronosMiniEngine.scorePrediction(
+          predId: 'P_UP_$i',
+          indexName: 'NIFTY 50',
+          timeframe: i.isEven ? '1m' : '5m',
+          candleTsMs: baseMs + i * 60000,
+          refClose: 25500.0,
+          predDirection: 'BULLISH_BIAS',
+          predClose: 25512.0,
+          rawConfidence: 78.0,
+          calibratedConfidence: 78.0,
+          regimeTag: 'EXPANSION_UP',
+          actualClose: i < 10 ? 25515.0 : 25492.0, // 10/12 hits
+        ));
+      }
+      for (int i = 0; i < 10; i++) {
+        scored.add(KronosMiniEngine.scorePrediction(
+          predId: 'P_CHOP_$i',
+          indexName: 'NIFTY 50',
+          timeframe: '1m',
+          candleTsMs: baseMs + (20 + i) * 60000,
+          refClose: 25500.0,
+          predDirection: 'BULLISH_BIAS',
+          predClose: 25508.0,
+          rawConfidence: 72.0,
+          calibratedConfidence: 72.0,
+          regimeTag: 'COMPRESSION',
+          actualClose: i < 2 ? 25505.0 : 25490.0, // 2/10 hits
+        ));
+      }
+      final cal = KronosMiniEngine.fitCalibrationFromScored(scored);
+      expect(cal.totalScored, equals(22));
+      expect(cal.scored5m, equals(6));
+      expect(
+        cal.trustForRegime('EXPANSION_UP'),
+        greaterThan(cal.trustForRegime('COMPRESSION')),
+      );
+    });
+
+    test('Hybrid Spike Detector & Pre-Spike Ignition Score identify fast option bursts cleanly', () {
+      // 1m Flash Spike (+18 pts, 2.8x range, 2.4x vol)
+      final flash = PreSpikeInstitutionalEngine.detectPremiumSpike(
+        openPrem: 110.0,
+        closePrem: 128.0,
+        rangeRatio: 2.8,
+        volRatio: 2.4,
+      );
+      expect(flash.is1mFlashSpike, isTrue);
+      expect(flash.isSpike, isTrue);
+
+      // Low-premium expiry 1m Flash Spike (+15% & +6 pts on ₹40 option)
+      final expFlash = PreSpikeInstitutionalEngine.detectPremiumSpike(
+        openPrem: 40.0,
+        closePrem: 46.0,
+        rangeRatio: 2.5,
+        volRatio: 1.9,
+      );
+      expect(expFlash.is1mFlashSpike, isTrue);
+
+      // Pre-Spike Ignition fingerprint (tight above VWAP, EMA6>EMA9, Vol 2.3x, ΔIV +0.9%, buyer imbalance)
+      final ignition = PreSpikeInstitutionalEngine.computePreSpikeIgnitionScore(
+        ema6: 105.0,
+        ema9: 103.8,
+        sessionVwap: 102.5,
+        closePrem: 105.2,
+        closesAboveVwap: 3,
+        volRatio: 2.3,
+        deltaIv: 0.9,
+        bidAskImbalance: 0.32,
+        rangeRatio: 1.3,
+      );
+      expect(ignition, greaterThanOrEqualTo(80.0));
+    });
+
+    test('InstitutionalFootprintEngine labels INST LONG & INST SHORT exact price points', () {
+      final ts = DateTime.utc(2026, 12, 9, 5, 10).millisecondsSinceEpoch;
+      final bullCandle = OptionCandleDeltaRecord(
+        minuteBucketMs: ts,
+        istDate: '2026-12-09',
+        indexName: 'NIFTY 50',
+        expiry: '2026-12-10',
+        strike: 25500,
+        optionType: 'CE',
+        contractId: '77100',
+        lotSize: 75,
+        openPrem: 130.0,
+        highPrem: 141.0,
+        lowPrem: 129.0,
+        closePrem: 140.0,
+        premiumDelta: 10.0,
+        premiumDeltaPct: 7.69,
+        greekDelta: 0.54,
+        gamma: 0.002,
+        theta: -12.0,
+        vega: 6.5,
+        iv: 14.5,
+        oiLots: 250000,
+        oiDelta: 42000,
+        volume: 120000,
+        volumeDelta: 35000,
+        bidAskImbalance: 0.35,
+        spotClose: 25520.0,
+        futuresClose: 25560.0,
+        source: 'TEST',
+      );
+      final longPrint = PreSpikeInstitutionalEngine.detectInstitutionalFootprint(
+        candle: bullCandle,
+        volRatio: 2.8,
+      );
+      expect(longPrint, isNotNull);
+      expect(longPrint!.type, equals(InstitutionalFootprintType.instLong));
+      expect(longPrint.priceTag, contains('INST LONG @ ₹'));
+
+      final bearCandle = OptionCandleDeltaRecord(
+        minuteBucketMs: ts + 60000,
+        istDate: '2026-12-09',
+        indexName: 'NIFTY 50',
+        expiry: '2026-12-10',
+        strike: 25500,
+        optionType: 'CE',
+        contractId: '77100',
+        lotSize: 75,
+        openPrem: 140.0,
+        highPrem: 142.0,
+        lowPrem: 131.0,
+        closePrem: 132.0,
+        premiumDelta: -8.0,
+        premiumDeltaPct: -5.71,
+        greekDelta: 0.48,
+        gamma: 0.002,
+        theta: -12.0,
+        vega: 6.5,
+        iv: 14.1,
+        oiLots: 300000,
+        oiDelta: 50000,
+        volume: 160000,
+        volumeDelta: 40000,
+        bidAskImbalance: -0.40,
+        spotClose: 25495.0,
+        futuresClose: 25530.0,
+        source: 'TEST',
+      );
+      final shortPrint = PreSpikeInstitutionalEngine.detectInstitutionalFootprint(
+        candle: bearCandle,
+        volRatio: 3.1,
+      );
+      expect(shortPrint, isNotNull);
+      expect(shortPrint!.type, equals(InstitutionalFootprintType.instShort));
+      expect(shortPrint.priceTag, contains('INST SHORT @ ₹'));
     });
   });
 }

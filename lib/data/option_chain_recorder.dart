@@ -12,6 +12,7 @@ import 'angel_smartapi_engine.dart';
 import 'angel_ws_streamer.dart';
 import 'forever_db.dart';
 import 'instrument_master_service.dart';
+import '../engine/pre_spike_institutional_engine.dart';
 
 typedef RecorderJson = Map<String, dynamic>;
 
@@ -686,6 +687,7 @@ class OptionChainRecorder {
         toFlush.map((e) => e.toDbMap()).toList(),
       );
       await _appendDailyCandleJsonl(toFlush);
+      unawaited(PreSpikeInstitutionalEngine.instance.ingestClosedOptionCandles(toFlush));
       return inserted;
     } catch (_err, _st) {
       AppErrorLogger.record('option_chain_recorder', _err, _st);

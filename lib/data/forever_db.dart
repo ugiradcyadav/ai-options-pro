@@ -11,7 +11,7 @@ class ForeverDatabase {
   static final ForeverDatabase instance = ForeverDatabase._();
   ForeverDatabase._();
 
-  static const int _dbVersion = 7;
+  static const int _dbVersion = 8;
   static const String _dbFileName = 'ai_options_pro_forever.db';
   Database? _db;
 
@@ -35,10 +35,14 @@ class ForeverDatabase {
     await _createEvaluationHistoryTable(db);
     await _createMlCalibrationStateTable(db);
     await _createIvDailyHistoryTable(db);
+    await _createStep8IntelligenceTables(db);
   }
 
   Future<void> _onUpgrade(
       Database db, int oldVersion, int newVersion) async {
+    if (oldVersion < 8) {
+      await _createStep8IntelligenceTables(db);
+    }
     if (oldVersion < 7) {
       await _createIvDailyHistoryTable(db);
     }
@@ -909,6 +913,9 @@ class ForeverDatabase {
     'risk_config',
     'saved_strategies',
     'iv_daily_history',
+    'kronos_predictions',
+    'pre_spike_features',
+    'institutional_footprints',
   ];
 
   Future<Map<String, List<DbRow>>> exportAllTablesForVault() async {
@@ -1138,6 +1145,256 @@ class ForeverDatabase {
     } catch (_err, _st) {
       AppErrorLogger.record('forever_db', _err, _st);
       return 0;
+    }
+  }
+
+  Future<void> _createStep8IntelligenceTables(Database db) async {
+    await db.execute(
+      'CREATE TABLE IF NOT EXISTS kronos_predictions ('
+      'pred_id TEXT PRIMARY KEY, '
+      'index_name TEXT NOT NULL, '
+      'timeframe TEXT NOT NULL, '
+      'candle_ts_ms INTEGER NOT NULL, '
+      'ref_close REAL NOT NULL, '
+      'pred_direction TEXT NOT NULL, '
+      'pred_close REAL NOT NULL, '
+      'raw_confidence REAL NOT NULL, '
+      'calibrated_confidence REAL NOT NULL, '
+      'regime_tag TEXT NOT NULL, '
+      'native_onnx INTEGER DEFAULT 0, '
+      'actual_close REAL, '
+      'actual_direction TEXT, '
+      'hit INTEGER, '
+      'abs_error_pts REAL, '
+      'brier_score REAL, '
+      'scored_at_ms INTEGER'
+      ')',
+    );
+    await db.execute(
+      'CREATE INDEX IF NOT EXISTS idx_kronos_pred_lookup ON kronos_predictions(index_name, timeframe, candle_ts_ms)',
+    );
+    await db.execute(
+      'CREATE TABLE IF NOT EXISTS pre_spike_features ('
+      'feature_id TEXT PRIMARY KEY, '
+      'minute_bucket_ms INTEGER NOT NULL, '
+      'ist_date TEXT NOT NULL, '
+      'index_name TEXT NOT NULL, '
+      'expiry TEXT NOT NULL, '
+      'strike INTEGER NOT NULL, '
+      'option_type TEXT NOT NULL, '
+      'contract_id TEXT NOT NULL, '
+      'close_prem REAL NOT NULL, '
+      'ema6_ema9_gap_pct REAL NOT NULL, '
+      'vwap_dist_pct REAL NOT NULL, '
+      'closes_above_vwap INTEGER NOT NULL, '
+      'vol_ratio REAL NOT NULL, '
+      'delta_iv REAL NOT NULL, '
+      'bid_ask_imbalance REAL NOT NULL, '
+      'greek_delta REAL NOT NULL, '
+      'gamma REAL NOT NULL, '
+      'range_ratio REAL NOT NULL, '
+      'ignition_score REAL NOT NULL, '
+      'pre_spike_label INTEGER DEFAULT 0, '
+      'future_spike_pts REAL DEFAULT 0, '
+      'future_spike_pct REAL DEFAULT 0'
+      ')',
+    );
+    await db.execute(
+      'CREATE INDEX IF NOT EXISTS idx_prespike_lookup ON pre_spike_features(contract_id, minute_bucket_ms)',
+    );
+    await db.execute(
+      'CREATE TABLE IF NOT EXISTS institutional_footprints ('
+      'footprint_id TEXT PRIMARY KEY, '
+      'minute_bucket_ms INTEGER NOT NULL, '
+      'ist_date TEXT NOT NULL, '
+      'index_name TEXT NOT NULL, '
+      'expiry TEXT NOT NULL, '
+      'strike INTEGER NOT NULL, '
+      'option_type TEXT NOT NULL, '
+      'contract_id TEXT NOT NULL, '
+      'label TEXT NOT NULL, '
+      'price_level REAL NOT NULL, '
+      'oi_delta INTEGER NOT NULL, '
+      'vol_ratio REAL NOT NULL, '
+      'bid_ask_imbalance REAL NOT NULL, '
+      'strength_score REAL NOT NULL, '
+      'summary TEXT NOT NULL'
+      ')',
+    );
+    await db.execute(
+      'CREATE INDEX IF NOT EXISTS idx_inst_fp_lookup ON institutional_footprints(index_name, minute_bucket_ms)',
+    );
+  }
+
+  Future<void> upsertKronosPrediction(DbRow row) async {
+    try {
+      final db = await database;
+      await db.insert(
+        'kronos_predictions',
+        row,
+        conflictAlgorithm: ConflictAlgorithm.ignore,
+      );
+    } catch (_err, _st) {
+      AppErrorLogger.record('forever_db', _err, _st);
+    }
+  }
+
+  Future<List<DbRow>> loadPendingKronosPredictions({
+    required String indexName,
+    required String timeframe,
+    int limit = 60,
+  }) async {
+    try {
+      final db = await database;
+      return await db.query(
+        'kronos_predictions',
+        where: 'index_name = ? AND timeframe = ? AND scored_at_ms IS NULL',
+        whereArgs: [indexName, timeframe],
+        orderBy: 'candle_ts_ms ASC',
+        limit: limit,
+      );
+    } catch (_err, _st) {
+      AppErrorLogger.record('forever_db', _err, _st);
+      return const [];
+    }
+  }
+
+  Future<void> markKronosPredictionScored({
+    required String predId,
+    required double actualClose,
+    required String actualDirection,
+    required bool hit,
+    required double absErrorPts,
+    required double brierScore,
+    required int scoredAtMs,
+  }) async {
+    try {
+      final db = await database;
+      await db.update(
+        'kronos_predictions',
+        {
+          'actual_close': actualClose,
+          'actual_direction': actualDirection,
+          'hit': hit ? 1 : 0,
+          'abs_error_pts': absErrorPts,
+          'brier_score': brierScore,
+          'scored_at_ms': scoredAtMs,
+        },
+        where: 'pred_id = ?',
+        whereArgs: [predId],
+      );
+    } catch (_err, _st) {
+      AppErrorLogger.record('forever_db', _err, _st);
+    }
+  }
+
+  Future<List<DbRow>> loadRecentScoredKronosPredictions({int limit = 400}) async {
+    try {
+      final db = await database;
+      return await db.query(
+        'kronos_predictions',
+        where: 'scored_at_ms IS NOT NULL',
+        orderBy: 'candle_ts_ms DESC',
+        limit: limit,
+      );
+    } catch (_err, _st) {
+      AppErrorLogger.record('forever_db', _err, _st);
+      return const [];
+    }
+  }
+
+  Future<void> upsertPreSpikeFeature(DbRow row) async {
+    try {
+      final db = await database;
+      await db.insert(
+        'pre_spike_features',
+        row,
+        conflictAlgorithm: ConflictAlgorithm.replace,
+      );
+    } catch (_err, _st) {
+      AppErrorLogger.record('forever_db', _err, _st);
+    }
+  }
+
+  Future<void> markPreSpikeLabelsForWindow({
+    required String contractId,
+    required List<int> minuteBucketsMs,
+    required double futureSpikePts,
+    required double futureSpikePct,
+  }) async {
+    if (contractId.isEmpty || minuteBucketsMs.isEmpty) return;
+    try {
+      final db = await database;
+      final batch = db.batch();
+      for (final ts in minuteBucketsMs) {
+        batch.update(
+          'pre_spike_features',
+          {
+            'pre_spike_label': 1,
+            'future_spike_pts': futureSpikePts,
+            'future_spike_pct': futureSpikePct,
+          },
+          where: 'contract_id = ? AND minute_bucket_ms = ?',
+          whereArgs: [contractId, ts],
+        );
+      }
+      await batch.commit(noResult: true);
+    } catch (_err, _st) {
+      AppErrorLogger.record('forever_db', _err, _st);
+    }
+  }
+
+  Future<Map<String, int>> loadLabeledPreSpikeStats() async {
+    try {
+      final db = await database;
+      final tot = await db.rawQuery('SELECT COUNT(*) AS c FROM pre_spike_features');
+      final pos = await db.rawQuery(
+          'SELECT COUNT(*) AS c FROM pre_spike_features WHERE pre_spike_label = 1');
+      final fp = await db.rawQuery('SELECT COUNT(*) AS c FROM institutional_footprints');
+      return {
+        'total_features': (tot.first['c'] as num?)?.toInt() ?? 0,
+        'labeled_pre_spikes': (pos.first['c'] as num?)?.toInt() ?? 0,
+        'institutional_footprints': (fp.first['c'] as num?)?.toInt() ?? 0,
+      };
+    } catch (_err, _st) {
+      AppErrorLogger.record('forever_db', _err, _st);
+      return const {
+        'total_features': 0,
+        'labeled_pre_spikes': 0,
+        'institutional_footprints': 0,
+      };
+    }
+  }
+
+  Future<void> upsertInstitutionalFootprint(DbRow row) async {
+    try {
+      final db = await database;
+      await db.insert(
+        'institutional_footprints',
+        row,
+        conflictAlgorithm: ConflictAlgorithm.replace,
+      );
+    } catch (_err, _st) {
+      AppErrorLogger.record('forever_db', _err, _st);
+    }
+  }
+
+  Future<List<DbRow>> loadRecentInstitutionalFootprints({
+    String? indexName,
+    int limit = 30,
+  }) async {
+    try {
+      final db = await database;
+      return await db.query(
+        'institutional_footprints',
+        where: indexName != null && indexName.isNotEmpty ? 'index_name = ?' : null,
+        whereArgs: indexName != null && indexName.isNotEmpty ? [indexName] : null,
+        orderBy: 'minute_bucket_ms DESC',
+        limit: limit,
+      );
+    } catch (_err, _st) {
+      AppErrorLogger.record('forever_db', _err, _st);
+      return const [];
     }
   }
 }
