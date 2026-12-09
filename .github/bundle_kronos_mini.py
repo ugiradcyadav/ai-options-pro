@@ -263,6 +263,23 @@ def export_kronos_mini_fp32_onnx():
 
 
 def patch_gradle_for_onnx():
+    proguard_path = "android/app/proguard-rules.pro"
+    os.makedirs(os.path.dirname(proguard_path), exist_ok=True)
+    existing_rules = ""
+    if os.path.exists(proguard_path):
+        with open(proguard_path, "r") as pf:
+            existing_rules = pf.read()
+    keep_block = (
+        "\n# Keep ONNX Runtime JNI/Java classes for Kronos-mini FP32 inference\n"
+        "-keep class ai.onnxruntime.** { *; }\n"
+        "-dontwarn ai.onnxruntime.**\n"
+        "-keep class com.sadhuai.trading.** { *; }\n"
+    )
+    if "ai.onnxruntime.**" not in existing_rules:
+        with open(proguard_path, "w") as pf:
+            pf.write(existing_rules + keep_block)
+        print("Added ai.onnxruntime.** keep rules to proguard-rules.pro")
+
     for gpath in ["android/app/build.gradle", "android/app/build.gradle.kts"]:
         if not os.path.exists(gpath):
             continue

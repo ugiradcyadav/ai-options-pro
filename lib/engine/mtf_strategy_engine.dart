@@ -290,12 +290,38 @@ class MtfStrategyEngine {
       ltp: atmRow.peLtp,
       nowMs: nowMs,
     );
+    bool isVwapContinuation = false;
     if (ceVwapAtm.isFreshCrossover && !peVwapAtm.isFreshCrossover) {
       direction = SignalAction.buyCe;
       isDirectVwapCross = true;
     } else if (peVwapAtm.isFreshCrossover && !ceVwapAtm.isFreshCrossover) {
       direction = SignalAction.buyPe;
       isDirectVwapCross = true;
+    } else if (ceVwapAtm.hasData &&
+        ceVwapAtm.isValidEntry &&
+        (!peVwapAtm.hasData || !peVwapAtm.isValidEntry)) {
+      direction = SignalAction.buyCe;
+      isVwapContinuation = true;
+    } else if (peVwapAtm.hasData &&
+        peVwapAtm.isValidEntry &&
+        (!ceVwapAtm.hasData || !ceVwapAtm.isValidEntry)) {
+      direction = SignalAction.buyPe;
+      isVwapContinuation = true;
+    } else if (ceVwapAtm.hasData &&
+        peVwapAtm.hasData &&
+        ceVwapAtm.isValidEntry &&
+        peVwapAtm.isValidEntry) {
+      final ceDen = ceVwapAtm.sessionVwap > 1.0 ? ceVwapAtm.sessionVwap : 1.0;
+      final peDen = peVwapAtm.sessionVwap > 1.0 ? peVwapAtm.sessionVwap : 1.0;
+      final ceEdge = (ceVwapAtm.ltp - ceVwapAtm.sessionVwap) / ceDen;
+      final peEdge = (peVwapAtm.ltp - peVwapAtm.sessionVwap) / peDen;
+      if (ceEdge >= peEdge + 0.015) {
+        direction = SignalAction.buyCe;
+        isVwapContinuation = true;
+      } else if (peEdge >= ceEdge + 0.015) {
+        direction = SignalAction.buyPe;
+        isVwapContinuation = true;
+      }
     }
     if (direction == SignalAction.noTrade) {
     if (pcr >= bullishPcrThreshold &&
@@ -458,6 +484,7 @@ class MtfStrategyEngine {
     final strikeTag = picked?.strikeTag ?? 'ATM';
     final whyReasons = <String>[
       if (isDirectVwapCross) '[WHY DIRECT ENTRY] Fresh 6/9 EMA crossed above Session VWAP (09:15 IST)',
+      if (isVwapContinuation) '[WHY CONTINUATION] LTP > Session VWAP & 6/9 EMA > VWAP active',
       vwapCheck.summaryLine,
       kronosVerdict.summaryLine,
       '[WHY DIRECTION] $dirWord alignment: PCR ${pcr.toStringAsFixed(2)} • ${settings.lookbackMinutes}m ΔOI $netOiFlowLots lots • Spot Mom ${(signedSpotMom * 100).toStringAsFixed(2)}%',

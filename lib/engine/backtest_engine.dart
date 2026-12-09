@@ -3,6 +3,7 @@ import '../core/models.dart';
 import '../data/forever_db.dart';
 import '../data/instrument_master_service.dart';
 import 'mtf_strategy_engine.dart';
+import 'option_vwap_ema_engine.dart';
 import 'risk_engine.dart';
 import 'strategy_settings.dart';
 
@@ -346,7 +347,23 @@ class BacktestEngine {
     final List tradeLogs = [];
 
     int tIdx = startIdx;
-    while (tIdx <= endIdx) {
+    OptionVwapEmaEngine.instance.beginReplayIsolation();
+    try {
+      for (int pIdx = 0; pIdx < startIdx; pIdx++) {
+        final pMap = chainByTs[timestamps[pIdx]];
+        if (pMap == null) continue;
+        for (final pEntry in pMap.entries) {
+          final pCe = pEntry.value['CE'];
+          final pPe = pEntry.value['PE'];
+          if (pCe != null && pCe.close > 0 && pCe.contractId.isNotEmpty) {
+            OptionVwapEmaEngine.instance.ingestHistoricalBar(pCe.contractId, pCe);
+          }
+          if (pPe != null && pPe.close > 0 && pPe.contractId.isNotEmpty) {
+            OptionVwapEmaEngine.instance.ingestHistoricalBar(pPe.contractId, pPe);
+          }
+        }
+      }
+      while (tIdx <= endIdx) {
       final ts = timestamps[tIdx];
       final barDay = _istDayKey(ts);
       if (barDay != currentIstDay) {
@@ -370,6 +387,12 @@ class BacktestEngine {
         }
         if (expiryAtTs.isEmpty && ref.expiry.isNotEmpty) {
           expiryAtTs = ref.expiry;
+        }
+        if (ce != null && ce.close > 0 && ce.contractId.isNotEmpty) {
+          OptionVwapEmaEngine.instance.ingestHistoricalBar(ce.contractId, ce);
+        }
+        if (pe != null && pe.close > 0 && pe.contractId.isNotEmpty) {
+          OptionVwapEmaEngine.instance.ingestHistoricalBar(pe.contractId, pe);
         }
         chainRows.add(StrikeRowSnapshot(
           strike: entry.key,
@@ -541,6 +564,9 @@ class BacktestEngine {
       while (tIdx <= endIdx && timestamps[tIdx] <= exitTsMs) {
         tIdx++;
       }
+    }
+    } finally {
+      OptionVwapEmaEngine.instance.endReplayIsolation();
     }
 
     final winRate = totalTrades > 0 ? (wins / totalTrades) * 100.0 : 0.0;

@@ -1,5 +1,6 @@
 import 'dart:math' as math;
 import '../core/app_error_logger.dart';
+import '../core/models.dart';
 import '../data/angel_smartapi_engine.dart';
 import '../data/angel_ws_streamer.dart';
 
@@ -90,6 +91,39 @@ class OptionVwapEmaEngine {
   OptionVwapEmaEngine._();
 
   final Map<String, _TokenSessionState> _byToken = {};
+  Map<String, _TokenSessionState>? _savedLiveByToken;
+
+  /// Isolates in-memory VWAP/EMA state during Backtest replay so live ticks are untouched.
+  void beginReplayIsolation() {
+    _savedLiveByToken ??= Map<String, _TokenSessionState>.from(_byToken);
+    _byToken.clear();
+  }
+
+  /// Restores live session VWAP/EMA state after Backtest replay completes.
+  void endReplayIsolation() {
+    if (_savedLiveByToken != null) {
+      _byToken
+        ..clear()
+        ..addAll(_savedLiveByToken!);
+      _savedLiveByToken = null;
+    }
+  }
+
+  /// Feeds a recorded 1-minute historical bar into Session VWAP + 6/9 EMA (used by BacktestEngine).
+  void ingestHistoricalBar(String token, OneMinEnrichedBar bar) {
+    if (token.isEmpty || bar.close <= 0) return;
+    final st = _stateFor(token, bar.timestampMs);
+    final bucketMs = (bar.timestampMs ~/ 60000) * 60000;
+    st.lastLtp = bar.close;
+    st.barsByBucket[bucketMs] = SessionOptionBar(
+      minuteBucketMs: bucketMs,
+      open: bar.open > 0 ? bar.open : bar.close,
+      high: bar.high > 0 ? bar.high : bar.close,
+      low: bar.low > 0 ? bar.low : bar.close,
+      close: bar.close,
+      barVolume: math.max(1, bar.intervalVolume),
+    );
+  }
   final Set<String> _hydratingTokens = {};
 
   static String _istDateOf(int epochMs) {
