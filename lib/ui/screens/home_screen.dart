@@ -15,6 +15,7 @@ import '../theme/quant_theme.dart';
 import '../widgets/data_health_chip.dart';
 import '../widgets/intel_layers_panel.dart';
 import '../widgets/buyer_edge_card.dart';
+import '../widgets/monthly_institutional_card.dart';
 import '../widgets/spot_candle_anomaly_card.dart';
 import '../widgets/pnl_streak_heatmap.dart';
 import 'signal_details_screen.dart';
@@ -447,6 +448,12 @@ class _HomeScreenState extends State<HomeScreen> {
                 ),
               ),
             const SizedBox(height: 14),
+
+            MonthlyInstitutionalCard(
+              index: selectedIdx,
+              liveSpot: engine.spotPrices[selectedIdx] ?? 0.0,
+            ),
+            const SizedBox(height: 12),
 
             // 8. LAYER 2 (MAJOR): Official NSE Participant-Wise OI (FII / DII / Pro / Client)
             ParticipantOiCard(

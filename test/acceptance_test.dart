@@ -23,6 +23,7 @@ import 'package:ai_options_pro/engine/buyer_edge_filters_engine.dart';
 import 'package:ai_options_pro/data/expiry_historical_backfill_engine.dart';
 import 'package:ai_options_pro/engine/signal_sound_alert_engine.dart';
 import 'package:ai_options_pro/engine/pre_spike_institutional_engine.dart';
+import 'package:ai_options_pro/engine/monthly_institutional_tracker.dart';
 import 'package:ai_options_pro/data/instrument_master_service.dart';
 import 'package:ai_options_pro/engine/risk_engine.dart';
 import 'package:ai_options_pro/engine/statutory_cost_service.dart';
@@ -1698,6 +1699,114 @@ void main() {
       expect(shortPrint, isNotNull);
       expect(shortPrint!.type, equals(InstitutionalFootprintType.instShort));
       expect(shortPrint.priceTag, contains('INST SHORT @ ₹'));
+    });
+  });
+
+  group('Step 9: Monthly Expiry Institutional Tracker (Chain + Futures + NSE Cycle)', () {
+    test('Resolves Current Monthly Expiry cleanly across weekly and next-month calendars', () {
+      expect(
+        MonthlyInstitutionalTrackerEngine.resolveCurrentMonthlyExpiry([
+          '2026-12-10',
+          '2026-12-17',
+          '2026-12-24',
+          '2026-12-31',
+          '2027-01-28',
+        ]),
+        equals('2026-12-31'),
+      );
+      expect(
+        MonthlyInstitutionalTrackerEngine.resolveCurrentMonthlyExpiry([
+          '2027-01-07',
+          '2027-01-28',
+          '2027-02-25',
+        ]),
+        equals('2027-01-28'),
+      );
+    });
+
+    test('Classifies Monthly Strike CE/PE Long vs Short Add-On, Continue & Reduce accurately', () {
+      // Heavy PE OI jump (+35k) while PE premium drops => PE SHORT ADD-ON (Institutional Support Floor = Bullish)
+      final peShort = MonthlyInstitutionalTrackerEngine.classifyMonthlyStrike(
+        strike: 25500,
+        optionType: 'PE',
+        currentOiLots: 435000,
+        baselineOiLots: 400000,
+        currentLtp: 185.0,
+        baselineLtp: 210.0,
+      );
+      expect(peShort.positioningTag, equals('PE SHORT ADD-ON'));
+      expect(peShort.directionalBias, equals('BULLISH'));
+
+      // Heavy CE OI drop (-40k) while CE premium jumps => CE COVERING (REDUCE) (Bullish)
+      final ceCover = MonthlyInstitutionalTrackerEngine.classifyMonthlyStrike(
+        strike: 25600,
+        optionType: 'CE',
+        currentOiLots: 310000,
+        baselineOiLots: 350000,
+        currentLtp: 245.0,
+        baselineLtp: 215.0,
+      );
+      expect(ceCover.positioningTag, equals('CE COVERING (REDUCE)'));
+      expect(ceCover.directionalBias, equals('BULLISH'));
+
+      // Heavy CE OI jump (+50k) while CE premium rises => CE LONG ADD-ON (Bullish)
+      final ceLong = MonthlyInstitutionalTrackerEngine.classifyMonthlyStrike(
+        strike: 25500,
+        optionType: 'CE',
+        currentOiLots: 300000,
+        baselineOiLots: 250000,
+        currentLtp: 260.0,
+        baselineLtp: 230.0,
+      );
+      expect(ceLong.positioningTag, equals('CE LONG ADD-ON'));
+      expect(ceLong.directionalBias, equals('BULLISH'));
+    });
+
+    test('Computes exact multi-day NSE Participant FII Call/Put Long/Short cycle shifts & verdict', () {
+      final hist = <Map<String, dynamic>>[
+        {
+          'ist_date': '2026-12-01',
+          'participant': 'FII',
+          'fut_index_long': 100000,
+          'fut_index_short': 120000,
+          'opt_call_long': 350000,
+          'opt_call_short': 320000,
+          'opt_put_long': 300000,
+          'opt_put_short': 500000,
+        },
+        {
+          'ist_date': '2026-12-08',
+          'participant': 'FII',
+          'fut_index_long': 125000,
+          'fut_index_short': 110000,
+          'opt_call_long': 374000,
+          'opt_call_short': 300000,
+          'opt_put_long': 290000,
+          'opt_put_short': 533000,
+        },
+        {
+          'ist_date': '2026-12-09',
+          'participant': 'FII',
+          'fut_index_long': 142000,
+          'fut_index_short': 102000,
+          'opt_call_long': 412000,
+          'opt_call_short': 276000,
+          'opt_put_long': 280000,
+          'opt_put_short': 585000,
+        },
+      ];
+
+      final shift = MonthlyInstitutionalTrackerEngine.computeParticipantCycleShift(
+        participantKey: 'FII',
+        historyRowsOldestFirst: hist,
+      );
+      expect(shift, isNotNull);
+      expect(shift!.trackedDays, equals(3));
+      expect(shift.delta1dCallLong, equals(38000));
+      expect(shift.delta1dPutShort, equals(52000));
+      expect(shift.delta1dCallShort, equals(-24000));
+      expect(shift.deltaCycleCallLong, equals(62000));
+      expect(shift.postureLabel, equals('ADDING BULLISH'));
     });
   });
 }

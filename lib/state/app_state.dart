@@ -18,6 +18,7 @@ import '../engine/execution_engine.dart';
 import '../engine/exit_manager.dart';
 import '../engine/journal_coach_engine.dart';
 import '../engine/kronos_mini_engine.dart';
+import '../engine/monthly_institutional_tracker.dart';
 import '../engine/minor_intel_engine.dart';
 import '../engine/mtf_strategy_engine.dart';
 import '../engine/regime_engine.dart';
@@ -341,6 +342,12 @@ class AppState extends ChangeNotifier {
       optionType: 'SPOT',
       limit: 60,
     );
+
+    // Step 9: Refresh Monthly Expiry Institutional Position Tracker (Chain + Futures + NSE Cycle)
+    unawaited(MonthlyInstitutionalTrackerEngine.instance.refreshForIndex(
+      index: selectedIndex,
+      spot: spot,
+    ));
 
     // Step 8: Kronos-mini 1m & 5m CLOSED-CANDLE prediction, auto-scoring & recalibration
     unawaited(KronosMiniEngine.instance.processClosedSpotBars(

@@ -11,7 +11,7 @@ class ForeverDatabase {
   static final ForeverDatabase instance = ForeverDatabase._();
   ForeverDatabase._();
 
-  static const int _dbVersion = 8;
+  static const int _dbVersion = 9;
   static const String _dbFileName = 'ai_options_pro_forever.db';
   Database? _db;
 
@@ -36,10 +36,14 @@ class ForeverDatabase {
     await _createMlCalibrationStateTable(db);
     await _createIvDailyHistoryTable(db);
     await _createStep8IntelligenceTables(db);
+    await _createStep9MonthlyInstitutionalTables(db);
   }
 
   Future<void> _onUpgrade(
       Database db, int oldVersion, int newVersion) async {
+    if (oldVersion < 9) {
+      await _createStep9MonthlyInstitutionalTables(db);
+    }
     if (oldVersion < 8) {
       await _createStep8IntelligenceTables(db);
     }
@@ -916,6 +920,8 @@ class ForeverDatabase {
     'kronos_predictions',
     'pre_spike_features',
     'institutional_footprints',
+    'monthly_expiry_oi_ledger',
+    'participant_oi_history',
   ];
 
   Future<Map<String, List<DbRow>>> exportAllTablesForVault() async {
@@ -1395,6 +1401,160 @@ class ForeverDatabase {
     } catch (_err, _st) {
       AppErrorLogger.record('forever_db', _err, _st);
       return const [];
+    }
+  }
+
+  Future<void> _createStep9MonthlyInstitutionalTables(Database db) async {
+    await db.execute(
+      'CREATE TABLE IF NOT EXISTS monthly_expiry_oi_ledger ('
+      'row_key TEXT PRIMARY KEY, '
+      'ist_date TEXT NOT NULL, '
+      'index_name TEXT NOT NULL, '
+      'monthly_expiry TEXT NOT NULL, '
+      'strike INTEGER NOT NULL, '
+      'option_type TEXT NOT NULL, '
+      'open_oi_lots INTEGER NOT NULL, '
+      'latest_oi_lots INTEGER NOT NULL, '
+      'open_ltp REAL NOT NULL, '
+      'latest_ltp REAL NOT NULL, '
+      'spot_price REAL NOT NULL, '
+      'futures_price REAL DEFAULT 0, '
+      'updated_at_ms INTEGER NOT NULL'
+      ')',
+    );
+    await db.execute(
+      'CREATE INDEX IF NOT EXISTS idx_monthly_oi_lookup ON monthly_expiry_oi_ledger(index_name, monthly_expiry, ist_date)',
+    );
+    await db.execute(
+      'CREATE TABLE IF NOT EXISTS participant_oi_history ('
+      'row_key TEXT PRIMARY KEY, '
+      'ist_date TEXT NOT NULL, '
+      'trading_date_label TEXT NOT NULL, '
+      'participant TEXT NOT NULL, '
+      'fut_index_long INTEGER NOT NULL, '
+      'fut_index_short INTEGER NOT NULL, '
+      'opt_call_long INTEGER NOT NULL, '
+      'opt_call_short INTEGER NOT NULL, '
+      'opt_put_long INTEGER NOT NULL, '
+      'opt_put_short INTEGER NOT NULL, '
+      'updated_at_ms INTEGER NOT NULL'
+      ')',
+    );
+    await db.execute(
+      'CREATE INDEX IF NOT EXISTS idx_participant_hist_lookup ON participant_oi_history(participant, ist_date)',
+    );
+  }
+
+  /// Upserts intraday/daily monthly expiry strike OI checkpoint preserving open_oi_lots & open_ltp for the day.
+  Future<void> upsertMonthlyExpiryOiSnapshots(List<DbRow> rows) async {
+    if (rows.isEmpty) return;
+    try {
+      final db = await database;
+      await db.transaction((txn) async {
+        for (final row in rows) {
+          final key = (row['row_key'] ?? '').toString();
+          if (key.isEmpty) continue;
+          final existing = await txn.query(
+            'monthly_expiry_oi_ledger',
+            columns: ['open_oi_lots', 'open_ltp'],
+            where: 'row_key = ?',
+            whereArgs: [key],
+            limit: 1,
+          );
+          final toSave = Map<String, Object?>.from(row);
+          if (existing.isNotEmpty) {
+            final prevOpenOi = (existing.first['open_oi_lots'] as num?)?.toInt() ?? 0;
+            final prevOpenLtp = (existing.first['open_ltp'] as num?)?.toDouble() ?? 0.0;
+            if (prevOpenOi > 0) toSave['open_oi_lots'] = prevOpenOi;
+            if (prevOpenLtp > 0) toSave['open_ltp'] = prevOpenLtp;
+          }
+          await txn.insert(
+            'monthly_expiry_oi_ledger',
+            toSave,
+            conflictAlgorithm: ConflictAlgorithm.replace,
+          );
+        }
+      });
+    } catch (_err, _st) {
+      AppErrorLogger.record('forever_db', _err, _st);
+    }
+  }
+
+  /// Loads recent daily snapshots for [indexName] + [monthlyExpiry] (oldest -> newest).
+  Future<List<DbRow>> loadMonthlyExpiryOiHistory({
+    required String indexName,
+    required String monthlyExpiry,
+    int limitRows = 600,
+  }) async {
+    try {
+      final db = await database;
+      return await db.query(
+        'monthly_expiry_oi_ledger',
+        where: 'index_name = ? AND monthly_expiry = ?',
+        whereArgs: [indexName, monthlyExpiry],
+        orderBy: 'ist_date ASC, strike ASC',
+        limit: limitRows,
+      );
+    } catch (_err, _st) {
+      AppErrorLogger.record('forever_db', _err, _st);
+      return const [];
+    }
+  }
+
+  /// Persists official NSE Participant-Wise OI rows (FII/DII/Pro/Client) for a trading date.
+  Future<void> upsertParticipantOiDayRows(List<DbRow> rows) async {
+    if (rows.isEmpty) return;
+    try {
+      final db = await database;
+      final batch = db.batch();
+      for (final r in rows) {
+        batch.insert(
+          'participant_oi_history',
+          r,
+          conflictAlgorithm: ConflictAlgorithm.replace,
+        );
+      }
+      await batch.commit(noResult: true);
+    } catch (_err, _st) {
+      AppErrorLogger.record('forever_db', _err, _st);
+    }
+  }
+
+  /// Loads stored NSE Participant-Wise OI history (oldest -> newest) for monthly cycle tracking.
+  Future<List<DbRow>> loadParticipantOiHistory({int maxDays = 25}) async {
+    try {
+      final db = await database;
+      final dates = await db.rawQuery(
+        'SELECT DISTINCT ist_date FROM participant_oi_history ORDER BY ist_date DESC LIMIT ?',
+        [maxDays],
+      );
+      if (dates.isEmpty) return const [];
+      final oldestDate = (dates.last['ist_date'] ?? '').toString();
+      return await db.query(
+        'participant_oi_history',
+        where: 'ist_date >= ?',
+        whereArgs: [oldestDate],
+        orderBy: 'ist_date ASC',
+      );
+    } catch (_err, _st) {
+      AppErrorLogger.record('forever_db', _err, _st);
+      return const [];
+    }
+  }
+
+  Future<Set<String>> listStoredParticipantOiDates() async {
+    try {
+      final db = await database;
+      final rows = await db.rawQuery(
+        'SELECT DISTINCT ist_date FROM participant_oi_history',
+      );
+      return rows
+          .map((r) => (r['ist_date'] ?? '').toString())
+          .where((s) => s.isNotEmpty)
+          .toSet();
+    } catch (_err, _st) {
+      AppErrorLogger.record('forever_db', _err, _st);
+      return const {};
     }
   }
 }

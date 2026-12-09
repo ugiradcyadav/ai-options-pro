@@ -1,6 +1,7 @@
 import 'package:ai_options_pro/core/app_error_logger.dart';
 import 'package:http/http.dart' as http;
 import 'package:intl/intl.dart' hide TextDirection;
+import 'forever_db.dart';
 
 class ParticipantRow {
   final String participant; // 'FII' | 'DII' | 'Pro' | 'Client'
@@ -180,6 +181,7 @@ class ParticipantOiEngine {
             if (snap != null) {
               current = snap;
               lastError = '';
+              await _persistSnapshot(snap, DateFormat('yyyy-MM-dd').format(d));
               return current;
             }
           }
@@ -191,5 +193,76 @@ class ParticipantOiEngine {
     } finally {
       _inFlight = false;
     }
+  }
+
+  Future<void> _persistSnapshot(ParticipantOiSnapshot snap, String istDateIso) async {
+    if (!snap.hasData || istDateIso.isEmpty) return;
+    final nowMs = DateTime.now().millisecondsSinceEpoch;
+    final dbRows = snap.rows
+        .map((r) => {
+              'row_key': '${istDateIso}_${r.participant.toUpperCase()}',
+              'ist_date': istDateIso,
+              'trading_date_label': snap.tradingDateLabel,
+              'participant': r.participant.toUpperCase(),
+              'fut_index_long': r.futIndexLong,
+              'fut_index_short': r.futIndexShort,
+              'opt_call_long': r.optCallLong,
+              'opt_call_short': r.optCallShort,
+              'opt_put_long': r.optPutLong,
+              'opt_put_short': r.optPutShort,
+              'updated_at_ms': nowMs,
+            })
+        .toList();
+    await ForeverDatabase.instance.upsertParticipantOiDayRows(dbRows);
+  }
+
+  /// Fetches & stores up to [maxTradingDays] official NSE EOD Participant-Wise OI CSVs
+  /// (skips dates already cached in SQLite so monthly cycle tracking stays fast & complete).
+  Future<int> backfillMonthlyCycleHistory({int maxTradingDays = 18}) async {
+    int savedDays = 0;
+    try {
+      final storedDates = await ForeverDatabase.instance.listStoredParticipantOiDates();
+      final nowIst =
+          DateTime.now().toUtc().add(const Duration(hours: 5, minutes: 30));
+      int checkedWeekdays = 0;
+
+      for (int back = 0; back < 35 && checkedWeekdays < maxTradingDays; back++) {
+        final d = nowIst.subtract(Duration(days: back));
+        if (d.weekday == DateTime.saturday || d.weekday == DateTime.sunday) {
+          continue;
+        }
+        checkedWeekdays++;
+        final isoDate = DateFormat('yyyy-MM-dd').format(d);
+        if (storedDates.contains(isoDate)) continue;
+
+        final ddmmyyyy = DateFormat('ddMMyyyy').format(d);
+        final displayDate = DateFormat('dd-MMM-yyyy').format(d);
+        final url = Uri.parse(
+            'https://nsearchives.nseindia.com/content/nsccl/fao_participant_oi_$ddmmyyyy.csv');
+        try {
+          final resp = await http.get(
+            url,
+            headers: const {
+              'User-Agent': 'Mozilla/5.0 (Linux; Android 13) SadhuAI/5.1',
+              'Accept': 'text/csv,text/plain,*/*',
+              'Referer': 'https://www.nseindia.com/',
+            },
+          ).timeout(const Duration(seconds: 6));
+          if (resp.statusCode == 200 && resp.body.contains('FII')) {
+            final snap = parseNseCsv(resp.body, displayDate);
+            if (snap != null) {
+              await _persistSnapshot(snap, isoDate);
+              if (!current.hasData) current = snap;
+              savedDays++;
+            }
+          }
+        } catch (_err, _st) {
+          AppErrorLogger.record('participant_oi_engine', _err, _st);
+        }
+      }
+    } catch (_err, _st) {
+      AppErrorLogger.record('participant_oi_engine', _err, _st);
+    }
+    return savedDays;
   }
 }

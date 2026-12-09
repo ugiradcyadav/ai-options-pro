@@ -12,6 +12,7 @@ import 'angel_smartapi_engine.dart';
 import 'angel_ws_streamer.dart';
 import 'forever_db.dart';
 import 'instrument_master_service.dart';
+import '../engine/monthly_institutional_tracker.dart';
 import '../engine/pre_spike_institutional_engine.dart';
 
 typedef RecorderJson = Map<String, dynamic>;
@@ -552,8 +553,17 @@ class OptionChainRecorder {
       }
 
       if (spot <= 0) continue;
-      final expiries =
-          master.getExpiriesForIndex(idx).take(maxExpiriesPerIndex).toList();
+      final allExps = master.getExpiriesForIndex(idx);
+      final expiries = allExps.take(maxExpiriesPerIndex).toList();
+      final monthlyExp =
+          MonthlyInstitutionalTrackerEngine.resolveCurrentMonthlyExpiry(allExps);
+      if (monthlyExp != null && !expiries.contains(monthlyExp)) {
+        if (expiries.length >= maxExpiriesPerIndex) {
+          expiries[expiries.length - 1] = monthlyExp;
+        } else {
+          expiries.add(monthlyExp);
+        }
+      }
       for (final exp in expiries) {
         final contracts = master.getWindowContracts(
           index: idx,
@@ -1259,5 +1269,38 @@ class OptionChainRecorder {
             t *
             math.exp(-ax * ax);
     return 0.5 * (1.0 + sign * erf);
+  }
+
+  /// Returns latest live WebSocket Futures LTP for [index] if subscribed.
+  double? latestFuturePriceFor(UnderlyingIndex index) {
+    final futTok = _futureTokenByIndex[index];
+    if (futTok == null || futTok.isEmpty) return null;
+    final ltp = _latestTicksByToken[futTok]?.ltp;
+    return (ltp != null && ltp > 0) ? ltp : null;
+  }
+
+  /// Returns live tracked Monthly Expiry option strike points (OI lots + LTP) for [index].
+  List<RecorderJson> getLiveMonthlyChainPoints({
+    required UnderlyingIndex index,
+    required String monthlyExpiryIso,
+  }) {
+    if (monthlyExpiryIso.isEmpty) return const [];
+    final out = <RecorderJson>[];
+    for (final c in _trackedOptionsByToken.values) {
+      if (c.index != index || c.expiryIso != monthlyExpiryIso) continue;
+      final tick = _latestTicksByToken[c.securityId];
+      if (tick == null || tick.ltp <= 0) continue;
+      final oiLots = tick.openInterestRaw != null
+          ? AngelSmartApiEngine.normalizeAngelOiToLots(
+              tick.openInterestRaw!, c.lotSize)
+          : 0;
+      out.add({
+        'strike': c.strike,
+        'option_type': c.optionType == OptionType.ce ? 'CE' : 'PE',
+        'oi_lots': oiLots,
+        'ltp': tick.ltp,
+      });
+    }
+    return out;
   }
 }
