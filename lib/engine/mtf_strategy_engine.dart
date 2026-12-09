@@ -2,6 +2,7 @@ import 'dart:math' as math;
 import '../core/models.dart';
 import '../data/strike_selector.dart';
 import 'math_greeks.dart';
+import 'behavioral_guardrails_engine.dart';
 import 'buyer_strike_expiry_engine.dart';
 import 'kronos_mini_engine.dart';
 import 'option_vwap_ema_engine.dart';
@@ -140,6 +141,7 @@ class MtfStrategyEngine {
     int? optionQuoteTimestampMs,
     int maxQuoteAgeMs = defaultMaxQuoteAgeMs,
     List<String> availableExpiries = const [],
+    bool enforceBehavioralGuardrails = false,
   }) {
     final nowMs = timestampMsOverride ?? DateTime.now().millisecondsSinceEpoch;
     final settings = settingsOverride ?? StrategySettingsEngine.instance.current;
@@ -395,6 +397,27 @@ class MtfStrategyEngine {
       evaluatingCall: isCall,
       nowMs: nowMs,
     );
+    if (enforceBehavioralGuardrails) {
+      final guard = BehavioralGuardrailsEngine.instance.evaluateEntryGate(
+        symbolToken: secId,
+        nowMs: nowMs,
+        isFreshBreakout: isDirectVwapCross,
+        spotMomentumAbsPct: signedSpotMom.abs() * 100.0,
+        applyLunchFilter: true,
+      );
+      if (!guard.allowed) {
+        return _noTrade(
+          index,
+          expiry,
+          nowMs,
+          guard.blockedReason,
+          extraReasons: [
+            '[GUARDRAIL] Trades today: ${guard.tradesToday} • Consecutive losses: ${guard.consecutiveLosses}',
+            vwapCheck.summaryLine,
+          ],
+        );
+      }
+    }
     if (vwapCheck.hasData && !vwapCheck.isValidEntry) {
       return _noTrade(
         index,

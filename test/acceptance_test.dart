@@ -18,6 +18,7 @@ import 'package:ai_options_pro/engine/ml_calibration_store.dart';
 import 'package:ai_options_pro/engine/vault_backup_service.dart';
 import 'package:ai_options_pro/engine/broker_execution_safety.dart';
 import 'package:ai_options_pro/engine/spot_candle_anomaly_engine.dart';
+import 'package:ai_options_pro/engine/behavioral_guardrails_engine.dart';
 import 'package:ai_options_pro/engine/risk_engine.dart';
 import 'package:ai_options_pro/engine/statutory_cost_service.dart';
 import 'package:ai_options_pro/engine/backtest_engine.dart';
@@ -1191,9 +1192,19 @@ void main() {
             vega: 0.0,
           );
 
-      // 1) Bullish Absorption (long lower wick 70% of 20 pt range)
-      final absBars = <OneMinEnrichedBar>[
+      // 1a) Bullish Liquidity Sweep (pierces prior 8-bar swing low 25497 down to 25483 & reclaims)
+      final sweepBars = <OneMinEnrichedBar>[
         for (int i = 0; i < 8; i++) mkBar(i, 25500, 25505, 25497, 25502, 1000),
+        mkBar(8, 25500, 25503, 25483, 25501, 2200),
+      ];
+      final sweepRep = SpotCandleAnomalyEngine.analyze(indexLabel: 'NIFTY 50', spotBars: sweepBars);
+      expect(sweepRep.isUnusual, isTrue);
+      expect(sweepRep.type, equals(SpotAnomalyType.bullishLiquiditySweep));
+
+      // 1b) Pure Bullish Absorption (long lower wick inside prior swing range, no swing sweep)
+      final absBars = <OneMinEnrichedBar>[
+        mkBar(0, 25495, 25505, 25475, 25500, 1000),
+        for (int i = 1; i < 8; i++) mkBar(i, 25500, 25505, 25497, 25502, 1000),
         mkBar(8, 25500, 25503, 25483, 25501, 2200),
       ];
       final absRep = SpotCandleAnomalyEngine.analyze(indexLabel: 'NIFTY 50', spotBars: absBars);
@@ -1211,6 +1222,100 @@ void main() {
       final exhRep = SpotCandleAnomalyEngine.analyze(indexLabel: 'NIFTY 50', spotBars: exhBars);
       expect(exhRep.isUnusual, isTrue);
       expect(exhRep.type, equals(SpotAnomalyType.buyingExhaustion));
+    });
+  });
+
+  group('Step 4: Active Behavioral Guardrails (Loss Cooldown, Daily Cap, Strike Lock, Lunch Chop)', () {
+    test('Consecutive loss-streak locks trading for configured cooldown window and unlocks afterward', () {
+      final g = BehavioralGuardrailsEngine.instance;
+      g.resetForTest(
+        customConfig: const BehavioralGuardrailsConfig(
+          enabled: true,
+          maxTradesPerDay: 5,
+          maxConsecutiveLosses: 2,
+          lossCooldownMinutes: 20,
+          sameStrikeCooldownMinutes: 15,
+          lunchChopFilterEnabled: false,
+        ),
+      );
+      // 10:00 IST (04:30 UTC)
+      final t0 = DateTime.utc(2026, 12, 9, 4, 30).millisecondsSinceEpoch;
+      g.recordTradeClosed(symbolToken: '1001', netPnlInr: -500, outcomeStatus: 'SL_HIT', nowMs: t0);
+      expect(g.evaluateEntryGate(symbolToken: '1002', nowMs: t0 + 60000).allowed, isTrue);
+
+      // 2nd consecutive loss triggers 20m cooldown across all tokens
+      g.recordTradeClosed(symbolToken: '1002', netPnlInr: -600, outcomeStatus: 'SL_HIT', nowMs: t0 + 120000);
+      final blocked = g.evaluateEntryGate(symbolToken: '1003', nowMs: t0 + 180000);
+      expect(blocked.allowed, isFalse);
+      expect(blocked.blockedReason, contains('GUARDRAIL COOLDOWN'));
+
+      // After 21 minutes cooldown expires
+      final after = g.evaluateEntryGate(symbolToken: '1003', nowMs: t0 + 120000 + (21 * 60000));
+      expect(after.allowed, isTrue);
+      g.resetForTest();
+    });
+
+    test('Same-strike SL lock blocks immediate re-entry on stopped strike while allowing other strikes', () {
+      final g = BehavioralGuardrailsEngine.instance;
+      g.resetForTest(
+        customConfig: const BehavioralGuardrailsConfig(
+          enabled: true,
+          maxTradesPerDay: 5,
+          maxConsecutiveLosses: 3,
+          sameStrikeCooldownMinutes: 15,
+          lunchChopFilterEnabled: false,
+        ),
+      );
+      final t0 = DateTime.utc(2026, 12, 9, 4, 45).millisecondsSinceEpoch;
+      g.recordTradeClosed(symbolToken: 'STRIKE_A', netPnlInr: -400, outcomeStatus: 'SL_HIT', nowMs: t0);
+
+      final sameStrike = g.evaluateEntryGate(symbolToken: 'STRIKE_A', nowMs: t0 + 5 * 60000);
+      expect(sameStrike.allowed, isFalse);
+      expect(sameStrike.blockedReason, contains('STRIKE LOCK'));
+
+      final otherStrike = g.evaluateEntryGate(symbolToken: 'STRIKE_B', nowMs: t0 + 5 * 60000);
+      expect(otherStrike.allowed, isTrue);
+      g.resetForTest();
+    });
+
+    test('Daily trade cap & 11:30-13:15 IST lunch-chop filter enforce buyer discipline', () {
+      final g = BehavioralGuardrailsEngine.instance;
+      g.resetForTest(
+        customConfig: const BehavioralGuardrailsConfig(
+          enabled: true,
+          maxTradesPerDay: 3,
+          lunchChopFilterEnabled: true,
+        ),
+      );
+      // 12:15 IST = 06:45 UTC (inside 11:30-13:15 IST lunch chop window)
+      final lunchMs = DateTime.utc(2026, 12, 9, 6, 45).millisecondsSinceEpoch;
+      final weakLunch = g.evaluateEntryGate(
+        symbolToken: 'TOK1',
+        nowMs: lunchMs,
+        isFreshBreakout: false,
+        spotMomentumAbsPct: 0.02,
+      );
+      expect(weakLunch.allowed, isFalse);
+      expect(weakLunch.blockedReason, contains('LUNCH CHOP'));
+
+      // Strong fresh breakout passes lunch filter
+      final strongLunch = g.evaluateEntryGate(
+        symbolToken: 'TOK1',
+        nowMs: lunchMs,
+        isFreshBreakout: true,
+        spotMomentumAbsPct: 0.09,
+      );
+      expect(strongLunch.allowed, isTrue);
+
+      // 3 trades opened => 4th blocked by Daily Cap
+      final morningMs = DateTime.utc(2026, 12, 9, 4, 15).millisecondsSinceEpoch;
+      g.recordTradeOpened(nowMs: morningMs);
+      g.recordTradeOpened(nowMs: morningMs + 60000);
+      g.recordTradeOpened(nowMs: morningMs + 120000);
+      final capBlocked = g.evaluateEntryGate(symbolToken: 'TOK2', nowMs: morningMs + 180000);
+      expect(capBlocked.allowed, isFalse);
+      expect(capBlocked.blockedReason, contains('DAILY CAP'));
+      g.resetForTest();
     });
   });
 }

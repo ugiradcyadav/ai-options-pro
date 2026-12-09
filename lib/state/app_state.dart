@@ -20,6 +20,7 @@ import '../engine/journal_coach_engine.dart';
 import '../engine/minor_intel_engine.dart';
 import '../engine/mtf_strategy_engine.dart';
 import '../engine/regime_engine.dart';
+import '../engine/behavioral_guardrails_engine.dart';
 import '../engine/spot_candle_anomaly_engine.dart';
 import '../engine/sadhu_ml_engine.dart';
 
@@ -394,6 +395,7 @@ class AppState extends ChangeNotifier {
       spotQuoteTimestampMs: engine.latestSpotQuoteTimestampMs(selectedIndex),
       optionQuoteTimestampMs: engine.latestOptionQuoteTimestampMs(selectedIndex),
       availableExpiries: engine.availableExpiries[selectedIndex] ?? const [],
+      enforceBehavioralGuardrails: true,
     );
   }
 

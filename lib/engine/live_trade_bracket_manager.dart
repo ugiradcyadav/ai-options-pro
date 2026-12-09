@@ -6,6 +6,7 @@ import '../core/models.dart';
 import '../data/angel_smartapi_engine.dart';
 import '../data/angel_ws_streamer.dart';
 import '../data/forever_db.dart';
+import 'behavioral_guardrails_engine.dart';
 import 'broker_execution_safety.dart';
 import 'kronos_mini_engine.dart';
 import 'ml_calibration_store.dart';
@@ -742,12 +743,29 @@ class LiveTradeBracketManager {
     double tp1ExitPct = 50.0,
     double? deltaAtEntry,
     double liveSpreadPts = 0.0,
+    bool bypassGuardrails = false,
   }) async {
     if (symbolToken.isEmpty || lots <= 0 || lotSize <= 0 || ltp <= 0) {
       return const QuickPunchResult(
         success: false,
         message: 'Invalid contract, quantity, or live quote.',
       );
+    }
+
+    if (!bypassGuardrails) {
+      final guard = BehavioralGuardrailsEngine.instance.evaluateEntryGate(
+        symbolToken: symbolToken,
+        nowMs: DateTime.now().millisecondsSinceEpoch,
+        isFreshBreakout: true,
+        spotMomentumAbsPct: 0.10,
+        applyLunchFilter: false,
+      );
+      if (!guard.allowed) {
+        return QuickPunchResult(
+          success: false,
+          message: guard.blockedReason,
+        );
+      }
     }
 
     final qty = lots * lotSize;
@@ -897,6 +915,7 @@ class LiveTradeBracketManager {
     );
 
     _brackets.insert(0, bracket);
+    BehavioralGuardrailsEngine.instance.recordTradeOpened(nowMs: nowMs);
     versionNotifier.value++;
     _ensureBrokerSyncTimer();
 
@@ -1128,6 +1147,12 @@ class LiveTradeBracketManager {
       }
       b.isClosed = true;
       b.statusNote = reason;
+      final _closedPnl = ((b.side == 'BUY' ? (exitPrice - b.entryPrice) : (b.entryPrice - exitPrice)) * b.remainingQuantity) + b.realizedPartialPnlInr;
+      BehavioralGuardrailsEngine.instance.recordTradeClosed(
+        symbolToken: b.symbolToken,
+        netPnlInr: _closedPnl,
+        outcomeStatus: outcomeStatus,
+      );
       versionNotifier.value++;
       _ensureBrokerSyncTimer();
 
