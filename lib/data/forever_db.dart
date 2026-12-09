@@ -906,7 +906,7 @@ class ForeverDatabase {
     'saved_strategies',
   ];
 
-  Future>> exportAllTablesForVault() async {
+  Future<Map<String, List<DbRow>>> exportAllTablesForVault() async {
     final result = <String, List<DbRow>>{};
     try {
       final db = await database;
@@ -926,7 +926,7 @@ class ForeverDatabase {
     return result;
   }
 
-  Future> mergeTablesFromVault(
+  Future<Map<String, int>> mergeTablesFromVault(
     Map<String, dynamic> tablesMap,
   ) async {
     final mergedCounts = <String, int>{};
@@ -986,7 +986,7 @@ class ForeverDatabase {
     return mergedCounts;
   }
 
-  Future> getVaultQuickCounts() async {
+  Future<Map<String, int>> getVaultQuickCounts() async {
     final counts = <String, int>{
       'one_min_bars': 0,
       'option_candle_deltas': 0,

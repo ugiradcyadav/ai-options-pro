@@ -64,7 +64,7 @@ class VaultBackupService {
     }
 
     // Fallback: parse append-only JSONL evaluation ledger
-    final evalRows = >[];
+    final evalRows = <Map<String, dynamic>>[];
     for (final line in text.split('\n')) {
       final t = line.trim();
       if (t.isEmpty) continue;
