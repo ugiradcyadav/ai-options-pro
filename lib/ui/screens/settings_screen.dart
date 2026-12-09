@@ -9,6 +9,7 @@ import '../../engine/ai_recalibration_engine.dart';
 import '../../engine/execution_engine.dart';
 import '../../state/app_state.dart';
 import '../theme/quant_theme.dart';
+import '../widgets/vault_backup_sheet.dart';
 import '../../data/option_chain_recorder.dart';
 import '../../engine/statutory_cost_service.dart';
 import '../widgets/phase3_control_dialogs.dart';
@@ -169,11 +170,15 @@ class _SettingsScreenState extends State<SettingsScreen> {
                 child: GestureDetector(
                   onTap: () {
                     if (t == 'Storage') {
-                      V2ControlDialogs.openDataAndStorageSheet(
+                    VaultBackupSheet.show(
+                      context,
+                      onRestored: _refreshDbStats,
+                      onOpenAdvancedDb: () => V2ControlDialogs.openDataAndStorageSheet(
                         context,
                         onChanged: _refreshDbStats,
-                      );
-                    } else {
+                      ),
+                    );
+                  } else {
                       setState(() => _hubTab = t);
                     }
                   },
@@ -323,7 +328,20 @@ class _SettingsScreenState extends State<SettingsScreen> {
                       'Risk Management Settings',
                       'Max risk ${riskCfg.maxRiskPerTradePct}% | Daily loss cap ₹${riskCfg.maxDailyLossInr.toStringAsFixed(0)}',
                       _openRiskEditorDialog),
-                  _tile(Icons.storage_outlined, 'Database Management (v3)',
+                  _tile(
+                        Icons.backup_rounded,
+                        'Permanent Data Vault (Backup & Restore)',
+                        'One-tap export to Downloads/SadhuAI_Backup • Safe merge restore',
+                        () => VaultBackupSheet.show(
+                          context,
+                          onRestored: _refreshDbStats,
+                          onOpenAdvancedDb: () => V2ControlDialogs.openDataAndStorageSheet(
+                            context,
+                            onChanged: _refreshDbStats,
+                          ),
+                        ),
+                      ),
+                      _tile(Icons.storage_outlined, 'Database Management (v3)',
                       '$dbSizeKb KB • Prune 5d+ or clear recorded bars', () {
                     V2ControlDialogs.openDataAndStorageSheet(context,
                         onChanged: _refreshDbStats);

@@ -1,3 +1,4 @@
+import 'dart:typed_data';
 import 'package:ai_options_pro/core/app_error_logger.dart';
 import 'dart:io';
 import 'package:path/path.dart';
@@ -885,5 +886,128 @@ class ForeverDatabase {
       AppErrorLogger.record('forever_db', _err, _st);
       return null;
     }
+  }
+
+  static const List<String> vaultAppendOnlyTables = [
+    'one_min_bars',
+    'chain_snapshots',
+    'recorded_chain_snapshots',
+    'option_candle_deltas',
+    'signals_log',
+    'audit_log',
+  ];
+
+  static const List<String> vaultKeyedStateTables = [
+    'evaluation_history',
+    'ml_calibration_state',
+    'trade_orders',
+    'positions',
+    'risk_config',
+    'saved_strategies',
+  ];
+
+  Future>> exportAllTablesForVault() async {
+    final result = <String, List<DbRow>>{};
+    try {
+      final db = await database;
+      final allTables = [...vaultAppendOnlyTables, ...vaultKeyedStateTables];
+      for (final table in allTables) {
+        final exists = await db.rawQuery(
+          "SELECT name FROM sqlite_master WHERE type='table' AND name=?",
+          [table],
+        );
+        if (exists.isEmpty) continue;
+        final rows = await db.query(table);
+        result[table] = rows.map((r) => Map<String, dynamic>.from(r)).toList();
+      }
+    } catch (_err, _st) {
+      AppErrorLogger.record('forever_db', _err, _st);
+    }
+    return result;
+  }
+
+  Future> mergeTablesFromVault(
+    Map<String, dynamic> tablesMap,
+  ) async {
+    final mergedCounts = <String, int>{};
+    try {
+      final db = await database;
+      final allowed = <String>{
+        ...vaultAppendOnlyTables,
+        ...vaultKeyedStateTables,
+      };
+      final replaceSet = vaultKeyedStateTables.toSet();
+
+      await db.transaction((txn) async {
+        for (final entry in tablesMap.entries) {
+          final table = entry.key;
+          if (!allowed.contains(table)) continue;
+          final rawRows = entry.value;
+          if (rawRows is! List || rawRows.isEmpty) continue;
+
+          final info = await txn.rawQuery('PRAGMA table_info($table)');
+          final validCols = info
+              .map((r) => r['name']?.toString() ?? '')
+              .where((c) => c.isNotEmpty)
+              .toSet();
+          if (validCols.isEmpty) continue;
+
+          final algo = replaceSet.contains(table)
+              ? ConflictAlgorithm.replace
+              : ConflictAlgorithm.ignore;
+
+          int applied = 0;
+          for (final item in rawRows) {
+            if (item is! Map) continue;
+            final clean = <String, Object?>{};
+            item.forEach((k, v) {
+              final key = k.toString();
+              if (!validCols.contains(key)) return;
+              if (v == null || v is num || v is String || v is Uint8List) {
+                clean[key] = v;
+              } else {
+                clean[key] = v.toString();
+              }
+            });
+            if (clean.isEmpty) continue;
+            final rowId = await txn.insert(
+              table,
+              clean,
+              conflictAlgorithm: algo,
+            );
+            if (rowId > 0) applied++;
+          }
+          mergedCounts[table] = applied;
+        }
+      });
+    } catch (_err, _st) {
+      AppErrorLogger.record('forever_db', _err, _st);
+    }
+    return mergedCounts;
+  }
+
+  Future> getVaultQuickCounts() async {
+    final counts = <String, int>{
+      'one_min_bars': 0,
+      'option_candle_deltas': 0,
+      'recorded_chain_snapshots': 0,
+      'evaluation_history': 0,
+      'trade_orders': 0,
+    };
+    try {
+      final db = await database;
+      for (final tbl in counts.keys.toList()) {
+        final exists = await db.rawQuery(
+          "SELECT name FROM sqlite_master WHERE type='table' AND name=?",
+          [tbl],
+        );
+        if (exists.isEmpty) continue;
+        final r = await db.rawQuery('SELECT COUNT(*) AS cnt FROM $tbl');
+        counts[tbl] = (r.first['cnt'] as num?)?.toInt() ?? 0;
+      }
+    } catch (_err, _st) {
+      AppErrorLogger.record('forever_db', _err, _st);
+    }
+    return counts;
   }
 }

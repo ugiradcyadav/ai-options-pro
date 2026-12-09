@@ -14,7 +14,7 @@ m = re.search(r"^package\s+([^\s]+)", orig, re.MULTILINE)
 assert m, "Package declaration not found in MainActivity.kt"
 pkg = m.group(1)
 
-service_kt = f"""package {pkg}
+SERVICE_TEMPLATE = """package __PKG__
 
 import android.app.Notification
 import android.app.NotificationChannel
@@ -29,12 +29,12 @@ import android.os.IBinder
 import android.os.PowerManager
 import androidx.core.app.NotificationCompat
 
-class LiveFeedForegroundService : Service() {{
+class LiveFeedForegroundService : Service() {
     private var wakeLock: PowerManager.WakeLock? = null
 
     override fun onBind(intent: Intent?): IBinder? = null
 
-    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {{
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         val title = intent?.getStringExtra("title") ?: "Sadhu AI • Live Feed Active"
         createChannel()
         val launchIntent = packageManager.getLaunchIntentForPackage(packageName)
@@ -53,66 +53,63 @@ class LiveFeedForegroundService : Service() {{
             .setContentIntent(pendingIntent)
             .build()
 
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {{
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             startForeground(
                 NOTIFICATION_ID,
                 notification,
                 ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC
             )
-        }} else {{
+        } else {
             startForeground(NOTIFICATION_ID, notification)
-        }}
+        }
 
-        try {{
-            if (wakeLock == null) {{
+        try {
+            if (wakeLock == null) {
                 val pm = getSystemService(Context.POWER_SERVICE) as PowerManager
                 wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "SadhuAI::LiveFeedLock")
                 wakeLock?.setReferenceCounted(false)
-            }}
-            if (wakeLock?.isHeld == false) {{
+            }
+            if (wakeLock?.isHeld == false) {
                 wakeLock?.acquire(10 * 60 * 60 * 1000L)
-            }}
-        }} catch (_: Exception) {{
-        }}
+            }
+        } catch (_: Exception) {
+        }
 
         return START_STICKY
-    }}
+    }
 
-    override fun onDestroy() {{
-        try {{
+    override fun onDestroy() {
+        try {
             if (wakeLock?.isHeld == true) wakeLock?.release()
-        }} catch (_: Exception) {{
-        }}
+        } catch (_: Exception) {
+        }
         wakeLock = null
         super.onDestroy()
-    }}
+    }
 
-    private fun createChannel() {{
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {{
+    private fun createChannel() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             val channel = NotificationChannel(
                 CHANNEL_ID,
                 "Sadhu AI Live Market Feed",
                 NotificationManager.IMPORTANCE_LOW
-            ).apply {{
+            ).apply {
                 description = "Keeps live WebSocket quotes and Trailing SL active when minimized"
                 setShowBadge(false)
-            }}
+            }
             val manager = getSystemService(NotificationManager::class.java)
             manager?.createNotificationChannel(channel)
-        }}
-    }}
+        }
+    }
 
-    companion object {{
+    companion object {
         const val CHANNEL_ID = "sadhu_live_feed_channel"
         const val NOTIFICATION_ID = 4109
-    }}
-}}
+    }
+}
 """
 
-with open(os.path.join(pkg_dir, "LiveFeedForegroundService.kt"), "w") as f:
-    f.write(service_kt)
-
-kronos_runner_kt = f"""package {pkg}
+KRONOS_TEMPLATE = """package __PKG__
 
 import ai.onnxruntime.OnnxTensor
 import ai.onnxruntime.OrtEnvironment
@@ -126,43 +123,43 @@ import java.util.concurrent.Executors
 import kotlin.math.max
 import kotlin.math.sqrt
 
-class KronosMiniNativeRunner(private val context: Context) {{
+class KronosMiniNativeRunner(private val context: Context) {
     private val executor = Executors.newSingleThreadExecutor()
     private var env: OrtEnvironment? = null
     private var session: OrtSession? = null
     private var metaJson: String = ""
 
     @Synchronized
-    private fun ensureSession(): OrtSession? {{
+    private fun ensureSession(): OrtSession? {
         if (session != null) return session
-        return try {{
+        return try {
             val assetList = context.assets.list("models")?.toList() ?: emptyList()
             if (!assetList.contains("kronos_mini_fp32.onnx")) return null
-            if (assetList.contains("kronos_mini_meta.json")) {{
+            if (assetList.contains("kronos_mini_meta.json")) {
                 metaJson = context.assets.open("models/kronos_mini_meta.json")
-                    .bufferedReader().use {{ it.readText() }}
-            }}
+                    .bufferedReader().use { it.readText() }
+            }
             val outFile = File(context.filesDir, "kronos_mini_fp32.onnx")
-            if (!outFile.exists() || outFile.length() == 0L) {{
-                context.assets.open("models/kronos_mini_fp32.onnx").use {{ input ->
-                    FileOutputStream(outFile).use {{ output ->
+            if (!outFile.exists() || outFile.length() == 0L) {
+                context.assets.open("models/kronos_mini_fp32.onnx").use { input ->
+                    FileOutputStream(outFile).use { output ->
                         input.copyTo(output)
-                    }}
-                }}
-            }}
+                    }
+                }
+            }
             val e = OrtEnvironment.getEnvironment()
             val opts = OrtSession.SessionOptions()
             opts.setIntraOpNumThreads(2)
             env = e
             session = e.createSession(outFile.absolutePath, opts)
             session
-        }} catch (_: Exception) {{
+        } catch (_: Exception) {
             null
-        }}
-    }}
+        }
+    }
 
-    fun getInfo(callback: (Map<String, Any>) -> Unit) {{
-        executor.execute {{
+    fun getInfo(callback: (Map<String, Any>) -> Unit) {
+        executor.execute {
             val s = ensureSession()
             callback(
                 mapOf(
@@ -171,52 +168,51 @@ class KronosMiniNativeRunner(private val context: Context) {{
                     "meta" to metaJson
                 )
             )
-        }}
-    }}
+        }
+    }
 
     fun predictNextBar(
         ohlcvFlat: List<Double>,
         stampsFlat: List<Int>,
         seqLen: Int,
         callback: (Map<String, Any>?) -> Unit
-    ) {{
-        executor.execute {{
-            try {{
+    ) {
+        executor.execute {
+            try {
                 val s = ensureSession()
                 val e = env
-                if (s == null || e == null || seqLen < 4 || ohlcvFlat.size < seqLen * 6 || stampsFlat.size < seqLen * 5) {{
+                if (s == null || e == null || seqLen < 4 || ohlcvFlat.size < seqLen * 6 || stampsFlat.size < seqLen * 5) {
                     callback(null)
                     return@execute
-                }}
+                }
 
-                // Z-score normalize each of the 6 OHLCV+amount channels in FP64 -> FP32 tensor
                 val means = DoubleArray(6)
                 val stds = DoubleArray(6)
-                for (c in 0 until 6) {{
+                for (c in 0 until 6) {
                     var sum = 0.0
                     for (t in 0 until seqLen) sum += ohlcvFlat[t * 6 + c]
                     val mean = sum / seqLen.toDouble()
                     means[c] = mean
                     var sq = 0.0
-                    for (t in 0 until seqLen) {{
+                    for (t in 0 until seqLen) {
                         val d = ohlcvFlat[t * 6 + c] - mean
                         sq += d * d
-                    }}
+                    }
                     stds[c] = max(1e-5, sqrt(sq / seqLen.toDouble()))
-                }}
+                }
 
                 val normFloat = FloatArray(seqLen * 6)
-                for (t in 0 until seqLen) {{
-                    for (c in 0 until 6) {{
+                for (t in 0 until seqLen) {
+                    for (c in 0 until 6) {
                         val v = (ohlcvFlat[t * 6 + c] - means[c]) / stds[c]
                         normFloat[t * 6 + c] = v.coerceIn(-8.0, 8.0).toFloat()
-                    }}
-                }}
+                    }
+                }
 
                 val stampLong = LongArray(seqLen * 5)
-                for (i in 0 until seqLen * 5) {{
+                for (i in 0 until seqLen * 5) {
                     stampLong[i] = stampsFlat[i].toLong()
-                }}
+                }
 
                 val ohlcvTensor = OnnxTensor.createTensor(
                     e,
@@ -229,26 +225,26 @@ class KronosMiniNativeRunner(private val context: Context) {{
                     longArrayOf(1L, seqLen.toLong(), 5L)
                 )
 
-                ohlcvTensor.use {{ ot ->
-                    stampTensor.use {{ st ->
+                ohlcvTensor.use { ot ->
+                    stampTensor.use { st ->
                         val outputs = s.run(mapOf("ohlcv" to ot, "stamps" to st))
-                        outputs.use {{ res ->
+                        outputs.use { res ->
                             val rawOut = res[0].value
-                            val predRow: FloatArray? = when (rawOut) {{
-                                is Array<*> -> {{
+                            val predRow: FloatArray? = when (rawOut) {
+                                is Array<*> -> {
                                     val firstBatch = rawOut.firstOrNull()
-                                    when (firstBatch) {{
+                                    when (firstBatch) {
                                         is Array<*> -> firstBatch.lastOrNull() as? FloatArray
                                         is FloatArray -> firstBatch
                                         else -> null
-                                    }}
-                                }}
+                                    }
+                                }
                                 else -> null
-                            }}
-                            if (predRow == null || predRow.size < 4) {{
+                            }
+                            if (predRow == null || predRow.size < 4) {
                                 callback(null)
                                 return@execute
-                            }}
+                            }
                             val predOpen = predRow[0].toDouble() * stds[0] + means[0]
                             val predHigh = predRow[1].toDouble() * stds[1] + means[1]
                             val predLow = predRow[2].toDouble() * stds[2] + means[2]
@@ -262,92 +258,239 @@ class KronosMiniNativeRunner(private val context: Context) {{
                                     "precision" to "FP32"
                                 )
                             )
-                        }}
-                    }}
-                }}
-            }} catch (_: Exception) {{
+                        }
+                    }
+                }
+            } catch (_: Exception) {
                 callback(null)
-            }}
-        }}
-    }}
-}}
+            }
+        }
+    }
+}
 """
 
-with open(os.path.join(pkg_dir, "KronosMiniNativeRunner.kt"), "w") as f:
-    f.write(kronos_runner_kt)
+MAIN_TEMPLATE = """package __PKG__
 
-new_main_kt = f"""package {pkg}
-
+import android.app.Activity
+import android.content.ContentValues
 import android.content.Intent
 import android.os.Build
+import android.os.Environment
+import android.provider.MediaStore
+import android.provider.OpenableColumns
 import io.flutter.embedding.android.FlutterFragmentActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
+import java.io.File
+import java.io.FileInputStream
+import java.io.FileOutputStream
+import java.util.concurrent.Executors
 
-class MainActivity : FlutterFragmentActivity() {{
+class MainActivity : FlutterFragmentActivity() {
     private val bgChannelName = "com.sadhuai.trading/bg_feed"
     private val kronosChannelName = "com.sadhuai.trading/kronos_mini"
-    private var kronosRunner: KronosMiniNativeRunner? = null
+    private val vaultChannelName = "com.sadhuai.trading/vault_io"
+    private val reqPickVault = 4192
 
-    override fun configureFlutterEngine(flutterEngine: FlutterEngine) {{
+    private val ioExecutor = Executors.newSingleThreadExecutor()
+    private var kronosRunner: KronosMiniNativeRunner? = null
+    private var pendingVaultPickResult: MethodChannel.Result? = null
+
+    override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
         kronosRunner = KronosMiniNativeRunner(applicationContext)
 
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, bgChannelName)
-            .setMethodCallHandler {{ call, result ->
-                when (call.method) {{
-                    "start" -> {{
-                        try {{
+            .setMethodCallHandler { call, result ->
+                when (call.method) {
+                    "start" -> {
+                        try {
                             val title = call.argument<String>("title") ?: "Sadhu AI • Live Feed Active"
                             val intent = Intent(this, LiveFeedForegroundService::class.java)
                             intent.putExtra("title", title)
-                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {{
+                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                                 startForegroundService(intent)
-                            }} else {{
+                            } else {
                                 startService(intent)
-                            }}
+                            }
                             result.success(true)
-                        }} catch (e: Exception) {{
+                        } catch (e: Exception) {
                             result.error("BG_START_ERR", e.message, null)
-                        }}
-                    }}
-                    "stop" -> {{
-                        try {{
+                        }
+                    }
+                    "stop" -> {
+                        try {
                             stopService(Intent(this, LiveFeedForegroundService::class.java))
                             result.success(true)
-                        }} catch (e: Exception) {{
+                        } catch (e: Exception) {
                             result.error("BG_STOP_ERR", e.message, null)
-                        }}
-                    }}
+                        }
+                    }
                     else -> result.notImplemented()
-                }}
-            }}
+                }
+            }
 
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, kronosChannelName)
-            .setMethodCallHandler {{ call, result ->
-                when (call.method) {{
-                    "info" -> {{
-                        kronosRunner?.getInfo {{ info ->
-                            runOnUiThread {{ result.success(info) }}
-                        }} ?: result.success(mapOf("bundled" to false))
-                    }}
-                    "predict" -> {{
+            .setMethodCallHandler { call, result ->
+                when (call.method) {
+                    "info" -> {
+                        kronosRunner?.getInfo { info ->
+                            runOnUiThread { result.success(info) }
+                        } ?: result.success(mapOf("bundled" to false))
+                    }
+                    "predict" -> {
                         val ohlcv = call.argument<List<Double>>("ohlcv") ?: emptyList()
                         val stamps = call.argument<List<Int>>("stamps") ?: emptyList()
                         val seqLen = call.argument<Int>("seqLen") ?: 0
-                        kronosRunner?.predictNextBar(ohlcv, stamps, seqLen) {{ pred ->
-                            runOnUiThread {{ result.success(pred) }}
-                        }} ?: result.success(null)
-                    }}
+                        kronosRunner?.predictNextBar(ohlcv, stamps, seqLen) { pred ->
+                            runOnUiThread { result.success(pred) }
+                        } ?: result.success(null)
+                    }
                     else -> result.notImplemented()
-                }}
-            }}
-    }}
-}}
+                }
+            }
+
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, vaultChannelName)
+            .setMethodCallHandler { call, result ->
+                when (call.method) {
+                    "saveToDownloads" -> {
+                        val srcPath = call.argument<String>("srcPath") ?: ""
+                        val fileName = call.argument<String>("fileName") ?: "sadhu_vault.sadhuvault.gz"
+                        ioExecutor.execute {
+                            val out = saveFileToDownloads(srcPath, fileName)
+                            runOnUiThread { result.success(out) }
+                        }
+                    }
+                    "pickVaultFile" -> {
+                        if (pendingVaultPickResult != null) {
+                            result.success(mapOf("ok" to false, "error" to "File picker already active"))
+                            return@setMethodCallHandler
+                        }
+                        pendingVaultPickResult = result
+                        try {
+                            val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+                                addCategory(Intent.CATEGORY_OPENABLE)
+                                type = "*/*"
+                            }
+                            @Suppress("DEPRECATION")
+                            startActivityForResult(intent, reqPickVault)
+                        } catch (e: Exception) {
+                            pendingVaultPickResult = null
+                            result.success(mapOf("ok" to false, "error" to (e.message ?: "Picker launch failed")))
+                        }
+                    }
+                    else -> result.notImplemented()
+                }
+            }
+    }
+
+    private fun saveFileToDownloads(srcPath: String, fileName: String): Map<String, Any> {
+        return try {
+            val src = File(srcPath)
+            if (!src.exists() || src.length() == 0L) {
+                return mapOf("ok" to false, "error" to "Source vault file missing")
+            }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                val values = ContentValues().apply {
+                    put(MediaStore.Downloads.DISPLAY_NAME, fileName)
+                    put(MediaStore.Downloads.MIME_TYPE, "application/octet-stream")
+                    put(
+                        MediaStore.Downloads.RELATIVE_PATH,
+                        Environment.DIRECTORY_DOWNLOADS + "/SadhuAI_Backup"
+                    )
+                    put(MediaStore.Downloads.IS_PENDING, 1)
+                }
+                val resolver = applicationContext.contentResolver
+                val uri = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
+                    ?: return mapOf("ok" to false, "error" to "MediaStore insert failed")
+                resolver.openOutputStream(uri)?.use { out ->
+                    FileInputStream(src).use { input -> input.copyTo(out) }
+                } ?: return mapOf("ok" to false, "error" to "Cannot open Downloads output stream")
+                values.clear()
+                values.put(MediaStore.Downloads.IS_PENDING, 0)
+                resolver.update(uri, values, null, null)
+                mapOf(
+                    "ok" to true,
+                    "location" to "Downloads/SadhuAI_Backup/$fileName",
+                    "uri" to uri.toString()
+                )
+            } else {
+                val dir = File(
+                    Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS),
+                    "SadhuAI_Backup"
+                )
+                if (!dir.exists()) dir.mkdirs()
+                val dst = File(dir, fileName)
+                FileInputStream(src).use { input ->
+                    FileOutputStream(dst).use { out -> input.copyTo(out) }
+                }
+                mapOf(
+                    "ok" to true,
+                    "location" to dst.absolutePath
+                )
+            }
+        } catch (e: Exception) {
+            mapOf("ok" to false, "error" to (e.message ?: "Export failed"))
+        }
+    }
+
+    @Suppress("DEPRECATION")
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode != reqPickVault) return
+        val cb = pendingVaultPickResult ?: return
+        pendingVaultPickResult = null
+
+        if (resultCode != Activity.RESULT_OK || data?.data == null) {
+            cb.success(mapOf("ok" to false, "cancelled" to true))
+            return
+        }
+        val uri = data.data!!
+        ioExecutor.execute {
+            try {
+                var displayName = "vault_backup"
+                contentResolver.query(uri, null, null, null, null)?.use { cursor ->
+                    val nameIdx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                    if (nameIdx >= 0 && cursor.moveToFirst()) {
+                        displayName = cursor.getString(nameIdx) ?: displayName
+                    }
+                }
+                val tmpOut = File(cacheDir, "vault_restore_import.tmp")
+                contentResolver.openInputStream(uri)?.use { input ->
+                    FileOutputStream(tmpOut).use { output -> input.copyTo(output) }
+                } ?: run {
+                    runOnUiThread {
+                        cb.success(mapOf("ok" to false, "error" to "Unable to read selected file"))
+                    }
+                    return@execute
+                }
+                runOnUiThread {
+                    cb.success(
+                        mapOf(
+                            "ok" to true,
+                            "path" to tmpOut.absolutePath,
+                            "name" to displayName
+                        )
+                    )
+                }
+            } catch (e: Exception) {
+                runOnUiThread {
+                    cb.success(mapOf("ok" to false, "error" to (e.message ?: "Restore read error")))
+                }
+            }
+        }
+    }
+}
 """
 
+with open(os.path.join(pkg_dir, "LiveFeedForegroundService.kt"), "w") as f:
+    f.write(SERVICE_TEMPLATE.replace("__PKG__", pkg))
+
+with open(os.path.join(pkg_dir, "KronosMiniNativeRunner.kt"), "w") as f:
+    f.write(KRONOS_TEMPLATE.replace("__PKG__", pkg))
+
 with open(main_kt, "w") as f:
-    f.write(new_main_kt)
+    f.write(MAIN_TEMPLATE.replace("__PKG__", pkg))
 
 manifest_path = "android/app/src/main/AndroidManifest.xml"
 with open(manifest_path, "r") as f:
@@ -392,4 +535,4 @@ if "LiveFeedForegroundService" not in manifest:
 with open(manifest_path, "w") as f:
     f.write(manifest)
 
-print("Patched MainActivity.kt (bg_feed + kronos_mini), LiveFeedForegroundService.kt, KronosMiniNativeRunner.kt & AndroidManifest.xml.")
+print("Patched MainActivity.kt (bg_feed + kronos_mini + vault_io), LiveFeedForegroundService.kt & KronosMiniNativeRunner.kt.")

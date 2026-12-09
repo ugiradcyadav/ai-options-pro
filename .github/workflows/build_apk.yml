@@ -68,6 +68,14 @@ jobs:
           python3 .github/patch_android_bg_service.py
           python3 .github/generate_icon.py
 
+      - name: Configure Permanent Release Signing Keystore
+        env:
+          SADHU_KEYSTORE_B64: ${{ secrets.SADHU_KEYSTORE_B64 }}
+          SADHU_KEYSTORE_PASS: ${{ secrets.SADHU_KEYSTORE_PASS }}
+          SADHU_KEY_ALIAS: ${{ secrets.SADHU_KEY_ALIAS }}
+          SADHU_KEY_PASS: ${{ secrets.SADHU_KEY_PASS }}
+        run: python3 .github/setup_release_signing.py
+
       - name: Install Dependencies & Run Acceptance Tests
         run: |
           flutter pub get

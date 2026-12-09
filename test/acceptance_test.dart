@@ -15,6 +15,7 @@ import 'package:ai_options_pro/engine/live_trade_bracket_manager.dart';
 import 'package:ai_options_pro/engine/option_vwap_ema_engine.dart';
 import 'package:ai_options_pro/engine/kronos_mini_engine.dart';
 import 'package:ai_options_pro/engine/ml_calibration_store.dart';
+import 'package:ai_options_pro/engine/vault_backup_service.dart';
 import 'package:ai_options_pro/engine/risk_engine.dart';
 import 'package:ai_options_pro/engine/statutory_cost_service.dart';
 import 'package:ai_options_pro/engine/backtest_engine.dart';
@@ -948,5 +949,25 @@ void main() {
       expect(roundTrip.brierScore, closeTo(0.2148372, 1e-7));
       expect(roundTrip.weights['wHtfOiFlow'], closeTo(0.4215789, 1e-7));
     });
+  });
+
+  test('VaultBackupService gzip round-trip preserves FP64 DB & ML payload', () {
+    final payload = <String, dynamic>{
+      'schema': VaultBackupService.schemaVersion,
+      'exported_at_ms': 1796800000000,
+      'db_tables': {
+        'one_min_bars': [
+          {'timestamp_ms': 1796800000000, 'close': 142.8512345, 'delta': 0.5123456},
+        ],
+      },
+      'sadhu_ml_model_json': '{"plattA":1.0456789,"stumps":[]}',
+    };
+    final gz = VaultBackupService.encodeVaultPayload(payload);
+    expect(gz.length, greaterThan(10));
+    final decoded = VaultBackupService.decodeVaultPayload(gz);
+    expect(decoded['schema'], VaultBackupService.schemaVersion);
+    final bars = (decoded['db_tables'] as Map)['one_min_bars'] as List;
+    expect((bars.first as Map)['close'], closeTo(142.8512345, 1e-7));
+    expect((bars.first as Map)['delta'], closeTo(0.5123456, 1e-7));
   });
 }
