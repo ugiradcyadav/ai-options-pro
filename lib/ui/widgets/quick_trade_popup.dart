@@ -9,6 +9,7 @@ import '../../engine/live_trade_bracket_manager.dart';
 import '../../engine/option_vwap_ema_engine.dart';
 import '../../engine/risk_engine.dart';
 import '../theme/quant_theme.dart';
+import 'trail_lock_dialog.dart';
 
 class QuickTradePopup {
   QuickTradePopup._();
@@ -108,9 +109,10 @@ class _QuickTradeSheetState extends State<_QuickTradeSheet> {
         text: LiveTradeBracketManager.snapToTick(ltp * 0.85).toStringAsFixed(2));
     _tpCtrl = TextEditingController(
         text: LiveTradeBracketManager.snapToTick(ltp * 1.25).toStringAsFixed(2));
+    final defaultTrailAdd = ltp < 30.0 ? (ltp * 0.40).clamp(4.0, 15.0) : 15.0;
     _trailPtsCtrl = TextEditingController(
-        text:
-            LiveTradeBracketManager.snapToTick(ltp * 0.10).toStringAsFixed(1));
+        text: LiveTradeBracketManager.snapToTick(ltp + defaultTrailAdd)
+            .toStringAsFixed(2));
 
     final exch = widget.index == UnderlyingIndex.sensex ? 'BFO' : 'NFO';
     unawaited(OptionVwapEmaEngine.instance.hydrateSessionCandles(
@@ -230,9 +232,20 @@ class _QuickTradeSheetState extends State<_QuickTradeSheet> {
       limitPrice: limVal,
       stopLossPrice: slVal,
       targetPrice: tpVal,
-      trailingStepPts: trailVal,
+      trailingStepPts: 0.0,
       breakEvenEnabled: _breakEvenLock,
+      beTriggerPts: ltp < 30.0 ? (ltp * 0.25).clamp(3.0, 10.0) : 10.0,
+      trailActivationPrice: _enableTrail && trailVal > 0 ? trailVal : null,
+      profitLockPct: 90.0,
+      trailingLockArmed: _enableTrail,
+      tp1Price: _lots >= 2 && tpVal > 0
+          ? LiveTradeBracketManager.snapToTick(ltp + ((tpVal - ltp) * 0.55))
+          : 0.0,
+      tp1ExitPct: 50.0,
       deltaAtEntry: deltaVal,
+      liveSpreadPts: ((widget.isCall ? _liveRow.ceAsk : _liveRow.peAsk) -
+              (widget.isCall ? _liveRow.ceBid : _liveRow.peBid))
+          .clamp(0.0, 50.0),
     );
 
     if (!mounted) return;
@@ -652,19 +665,19 @@ class _QuickTradeSheetState extends State<_QuickTradeSheet> {
                     onChanged: (v) =>
                         setState(() => _enableTrail = v ?? false),
                   ),
-                  Text('Trailing SL',
+                  Text('90% Trail',
                       style: QuantTheme.label(
                           size: 10.5, weight: FontWeight.w700)),
                   const SizedBox(width: 8),
                   if (_enableTrail)
                     Expanded(
-                      child: _numField('Trail Step (₹ pts)', _trailPtsCtrl),
+                      child: _numField('Trail Activate @ ₹', _trailPtsCtrl),
                     ),
                   if (_enableTrail) ...[
                     const SizedBox(width: 6),
                     FilterChip(
                       label:
-                          Text('BE Lock', style: QuantTheme.mono(size: 9.5)),
+                          Text('BE +₹2+Chg', style: QuantTheme.mono(size: 9.5)),
                       selected: _breakEvenLock,
                       onSelected: (v) => setState(() => _breakEvenLock = v),
                     ),
@@ -754,6 +767,25 @@ class _QuickTradeSheetState extends State<_QuickTradeSheet> {
                                 ),
                               ],
                             ),
+                          ),
+                          TextButton(
+                            onPressed: () async {
+                              final msg = await TrailLockConfigSheet.show(
+                                context,
+                                bracket: b,
+                              );
+                              if (msg != null && mounted) {
+                                setState(() {
+                                  _statusMsg = msg;
+                                  _statusIsError = false;
+                                });
+                              }
+                            },
+                            child: Text('TRAIL',
+                                style: QuantTheme.mono(
+                                    size: 9.5,
+                                    color: QuantTheme.headerNavy,
+                                    weight: FontWeight.w800)),
                           ),
                           TextButton(
                             onPressed: () async {

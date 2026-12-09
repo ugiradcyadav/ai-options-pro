@@ -20,6 +20,7 @@ import '../engine/journal_coach_engine.dart';
 import '../engine/minor_intel_engine.dart';
 import '../engine/mtf_strategy_engine.dart';
 import '../engine/regime_engine.dart';
+import '../engine/spot_candle_anomaly_engine.dart';
 import '../engine/sadhu_ml_engine.dart';
 
 class AppState extends ChangeNotifier {
@@ -66,6 +67,7 @@ class AppState extends ChangeNotifier {
 
   // Per-index real measured regime & Minor intraday intelligence
   final Map<UnderlyingIndex, MeasuredRegimeSnapshot> measuredRegimes = {};
+  final Map<UnderlyingIndex, SpotCandleAnomalyReport> spotAnomalies = {};
   final Map<UnderlyingIndex, IndexContributionSummary> contributions = {};
   final Map<UnderlyingIndex, StraddleGammaSnapshot?> straddleGammas = {};
   final Map<UnderlyingIndex, IntradayLevelsSnapshot> orbLevelsMap = {};
@@ -77,6 +79,10 @@ class AppState extends ChangeNotifier {
   AiSignal? get activeSignal => currentSignal;
   BacktestReport? get lastBacktestReport => latestBacktest;
   DataHealthStatus get dataHealth => MarketDataEngine.instance.dataHealth;
+
+  SpotCandleAnomalyReport get activeSpotAnomaly =>
+      spotAnomalies[selectedIndex] ??
+      SpotCandleAnomalyReport.normal(selectedIndex.label);
 
   MeasuredRegimeSnapshot get activeRegime =>
       measuredRegimes[selectedIndex] ??
@@ -322,6 +328,12 @@ class AppState extends ChangeNotifier {
       indexName: selectedIndex.label,
       optionType: 'SPOT',
       limit: 60,
+    );
+
+    // Detect unusual last closed spot candle (Absorption / Exhaustion / Liquidity Sweep)
+    spotAnomalies[selectedIndex] = SpotCandleAnomalyEngine.analyze(
+      indexLabel: selectedIndex.label,
+      spotBars: spotBars,
     );
 
     // Real per-index measured market regime

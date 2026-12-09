@@ -17,6 +17,7 @@ import 'package:ai_options_pro/engine/kronos_mini_engine.dart';
 import 'package:ai_options_pro/engine/ml_calibration_store.dart';
 import 'package:ai_options_pro/engine/vault_backup_service.dart';
 import 'package:ai_options_pro/engine/broker_execution_safety.dart';
+import 'package:ai_options_pro/engine/spot_candle_anomaly_engine.dart';
 import 'package:ai_options_pro/engine/risk_engine.dart';
 import 'package:ai_options_pro/engine/statutory_cost_service.dart';
 import 'package:ai_options_pro/engine/backtest_engine.dart';
@@ -1059,6 +1060,157 @@ void main() {
       expect(b.isClosed, isTrue);
       expect(b.statusNote, contains('EXTERNAL BROKER EXIT'));
       mgr.clearBracketsForTest();
+    });
+  });
+
+  group('Step 3: 90% Trail Lock, Charges+2 BE, Partial TP1 & Spot Candle Anomalies', () {
+    test('BE Lock always sits >= Entry + ₹2.00 AND recovers Buy+Sell statutory charges', () {
+      final beLow = LiveTradeBracketManager.computeChargesAwareBreakEvenPrice(
+        side: 'BUY',
+        entryPrice: 100.0,
+        quantity: 75,
+        exchangeSegment: 'NFO',
+      );
+      expect(beLow, greaterThanOrEqualTo(102.0));
+
+      // Small qty where ₹40+GST brokerage/unit exceeds ₹2/unit must sit above charges!
+      final beSmallQty = LiveTradeBracketManager.computeChargesAwareBreakEvenPrice(
+        side: 'BUY',
+        entryPrice: 100.0,
+        quantity: 10,
+        exchangeSegment: 'NFO',
+      );
+      expect(beSmallQty, greaterThan(104.5));
+    });
+
+    test('BE activates at +10 pts, 90% Trailing Lock activates at +15 pts with 10% breathing space', () {
+      // +10 pts move => BE Lock activates (>= Entry + ₹2 + charges)
+      final slAt10 = LiveTradeBracketManager.computeTrailedStopLoss(
+        side: 'BUY',
+        entryPrice: 100.0,
+        currentSl: 85.0,
+        bestLtp: 110.0,
+        trailingStepPts: 0.0,
+        breakEvenEnabled: true,
+        profitLockPct: 90.0,
+        beTriggerPts: 10.0,
+        trailActivationPrice: 115.0,
+        quantity: 75,
+      );
+      expect(slAt10, closeTo(102.0, 0.25));
+
+      // +20 pts spike (above 115 activation) => locks 90% of 20 pts = 118.00 (10% breathing space = 2 pts)
+      final slAt20 = LiveTradeBracketManager.computeTrailedStopLoss(
+        side: 'BUY',
+        entryPrice: 100.0,
+        currentSl: slAt10,
+        bestLtp: 120.0,
+        trailingStepPts: 0.0,
+        breakEvenEnabled: true,
+        profitLockPct: 90.0,
+        beTriggerPts: 10.0,
+        trailActivationPrice: 115.0,
+        quantity: 75,
+      );
+      expect(slAt20, closeTo(118.0, 0.05));
+
+      // Low-premium expiry option (Entry ₹12, custom Trail @ ₹18, spike to ₹22 => +10 pts -> 90% = ₹21.00)
+      final slExpiry = LiveTradeBracketManager.computeTrailedStopLoss(
+        side: 'BUY',
+        entryPrice: 12.0,
+        currentSl: 8.0,
+        bestLtp: 22.0,
+        trailingStepPts: 0.0,
+        breakEvenEnabled: true,
+        profitLockPct: 90.0,
+        beTriggerPts: 4.0,
+        trailActivationPrice: 18.0,
+        quantity: 75,
+      );
+      expect(slExpiry, closeTo(21.0, 0.05));
+    });
+
+    test('Partial TP1 scale-out books lot-aligned partial qty and moves runner SL to BE', () async {
+      final mgr = LiveTradeBracketManager.instance;
+      mgr.clearBracketsForTest();
+      final b = ManagedBracketTrade(
+        id: 'BRK_TP1_TEST',
+        mode: 'PAPER',
+        indexName: 'NIFTY 50',
+        expiry: '2026-12-10',
+        strike: 25500,
+        optionType: 'CE',
+        side: 'BUY',
+        exchange: 'NFO',
+        symbolToken: '55111',
+        tradingSymbol: 'NIFTY10DEC25500CE',
+        quantity: 150, // 2 lots
+        lotSize: 75,
+        entryPrice: 100.0,
+        currentSl: 85.0,
+        targetPrice: 130.0,
+        trailingStepPts: 0.0,
+        breakEvenEnabled: true,
+        tp1Price: 114.0,
+        tp1ExitPct: 50.0,
+        entryOrderId: 'P1',
+        slOrderId: '',
+        lastLtp: 115.0,
+      );
+      mgr.registerBracketForTest(b);
+      final ok = await mgr.executePartialTp1(b, 115.0, persistToDb: false);
+      expect(ok, isTrue);
+      expect(b.tp1Booked, isTrue);
+      expect(b.remainingQuantity, equals(75));
+      expect(b.currentSl, greaterThanOrEqualTo(102.0));
+      expect(b.realizedPartialPnlInr, closeTo(1125.0, 0.01));
+      mgr.clearBracketsForTest();
+    });
+
+    test('SpotCandleAnomalyEngine detects Bullish Absorption & Buying Exhaustion in NIFTY last candle', () {
+      final baseMs = DateTime.utc(2026, 12, 9, 4, 0).millisecondsSinceEpoch;
+      OneMinEnrichedBar mkBar(int i, double o, double h, double l, double c, int vol) =>
+          OneMinEnrichedBar(
+            timestampMs: baseMs + i * 60000,
+            contractId: 'SPOT_NIFTY',
+            indexName: 'NIFTY 50',
+            expiry: '',
+            strike: 0,
+            optionType: 'SPOT',
+            strikeOffset: 0,
+            underlyingSpot: c,
+            open: o,
+            high: h,
+            low: l,
+            close: c,
+            intervalVolume: vol,
+            absoluteOi: 0,
+            delta: 1.0,
+            gamma: 0.0,
+            theta: 0.0,
+            vega: 0.0,
+          );
+
+      // 1) Bullish Absorption (long lower wick 70% of 20 pt range)
+      final absBars = <OneMinEnrichedBar>[
+        for (int i = 0; i < 8; i++) mkBar(i, 25500, 25505, 25497, 25502, 1000),
+        mkBar(8, 25500, 25503, 25483, 25501, 2200),
+      ];
+      final absRep = SpotCandleAnomalyEngine.analyze(indexLabel: 'NIFTY 50', spotBars: absBars);
+      expect(absRep.isUnusual, isTrue);
+      expect(absRep.type, equals(SpotAnomalyType.bullishAbsorption));
+
+      // 2) Buying Exhaustion (climax wide range after 3 green bars + upper wick rejection)
+      final exhBars = <OneMinEnrichedBar>[
+        for (int i = 0; i < 6; i++) mkBar(i, 25500, 25505, 25498, 25501, 1000),
+        mkBar(6, 25501, 25510, 25500, 25509, 1100),
+        mkBar(7, 25509, 25518, 25508, 25517, 1200),
+        mkBar(8, 25517, 25525, 25516, 25524, 1300),
+        mkBar(9, 25524, 25555, 25523, 25536, 2500),
+      ];
+      final exhRep = SpotCandleAnomalyEngine.analyze(indexLabel: 'NIFTY 50', spotBars: exhBars);
+      expect(exhRep.isUnusual, isTrue);
+      expect(exhRep.type, equals(SpotAnomalyType.buyingExhaustion));
     });
   });
 }

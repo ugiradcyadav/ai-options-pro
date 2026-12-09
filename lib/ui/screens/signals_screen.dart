@@ -10,6 +10,7 @@ import '../../engine/strategy_settings.dart';
 import '../../state/app_state.dart';
 import '../theme/quant_theme.dart';
 import '../widgets/why_trade_card.dart';
+import '../widgets/spot_candle_anomaly_card.dart';
 import 'signal_details_screen.dart';
 
 class SignalsScreen extends StatefulWidget {
@@ -234,6 +235,8 @@ class _SignalsScreenState extends State<SignalsScreen> {
             ),
             const SizedBox(height: 10),
 
+              SpotCandleAnomalyCard(report: widget.appState.activeSpotAnomaly),
+              const SizedBox(height: 10),
               if (sig != null) ...[
                 WhyTradeDecisionCard(
                   signal: sig,
