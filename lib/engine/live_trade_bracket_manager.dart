@@ -6,6 +6,7 @@ import '../core/models.dart';
 import '../data/angel_smartapi_engine.dart';
 import '../data/angel_ws_streamer.dart';
 import '../data/forever_db.dart';
+import 'broker_execution_safety.dart';
 import 'kronos_mini_engine.dart';
 import 'ml_calibration_store.dart';
 import 'option_vwap_ema_engine.dart';
@@ -22,6 +23,7 @@ class ManagedBracketTrade {
   final String symbolToken;
   final String tradingSymbol;
   final int quantity;
+  int remainingQuantity;
   final int lotSize;
   final double entryPrice;
   double currentSl;
@@ -29,10 +31,16 @@ class ManagedBracketTrade {
   final double trailingStepPts;
   final bool breakEvenEnabled;
   String entryOrderId;
+  final List<String> entryOrderIds;
   String slOrderId;
+  final List<String> slOrderIds;
+  final Map<String, int> slOrderQtyById;
   double highestLtp;
   double lowestLtp;
   double lastLtp;
+  double lastSpreadPts;
+  double lastSpreadPct;
+  bool spreadAlertActive;
   int lastSlModifyMs;
   bool isClosed;
   String statusNote;
@@ -49,6 +57,7 @@ class ManagedBracketTrade {
     required this.symbolToken,
     required this.tradingSymbol,
     required this.quantity,
+    int? remainingQuantity,
     required this.lotSize,
     required this.entryPrice,
     required this.currentSl,
@@ -56,17 +65,35 @@ class ManagedBracketTrade {
     required this.trailingStepPts,
     required this.breakEvenEnabled,
     required this.entryOrderId,
+    List<String>? entryOrderIds,
     required this.slOrderId,
+    List<String>? slOrderIds,
+    Map<String, int>? slOrderQtyById,
     required this.lastLtp,
+    this.lastSpreadPts = 0.0,
+    this.lastSpreadPct = 0.0,
+    this.spreadAlertActive = false,
     this.lastSlModifyMs = 0,
     this.isClosed = false,
     this.statusNote = 'ACTIVE',
-  })  : highestLtp = lastLtp > 0 ? lastLtp : entryPrice,
+  })  : remainingQuantity = remainingQuantity ?? quantity,
+        entryOrderIds = entryOrderIds != null
+            ? List<String>.from(entryOrderIds)
+            : (entryOrderId.isNotEmpty ? [entryOrderId] : <String>[]),
+        slOrderIds = slOrderIds != null
+            ? List<String>.from(slOrderIds)
+            : (slOrderId.isNotEmpty ? [slOrderId] : <String>[]),
+        slOrderQtyById = slOrderQtyById != null
+            ? Map<String, int>.from(slOrderQtyById)
+            : (slOrderId.isNotEmpty
+                ? {slOrderId: (remainingQuantity ?? quantity)}
+                : <String, int>{}),
+        highestLtp = lastLtp > 0 ? lastLtp : entryPrice,
         lowestLtp = lastLtp > 0 ? lastLtp : entryPrice;
 
   double get unrealizedPnlInr {
     final diff = side == 'BUY' ? (lastLtp - entryPrice) : (entryPrice - lastLtp);
-    return diff * quantity;
+    return diff * remainingQuantity;
   }
 }
 
@@ -82,8 +109,11 @@ class QuickPunchResult {
   });
 }
 
-/// Manages Quick Trade Popup execution (Angel One LIVE or PAPER) with physical SL, TP, Auto Trailing SL,
-/// and permanent on-device evaluation_history logging.
+/// Manages Quick Trade Popup execution (Angel One LIVE or PAPER) with:
+/// - Freeze-quantity auto-slicing for entry, physical SL & exit orders
+/// - Dynamic SL trigger-to-limit buffer & live spread-spike guard
+/// - Auto 10s Broker OrderBook + Net-Position sync reconciliation
+/// - Permanent on-device evaluation_history logging
 class LiveTradeBracketManager {
   static final LiveTradeBracketManager instance = LiveTradeBracketManager._();
   LiveTradeBracketManager._();
@@ -91,15 +121,29 @@ class LiveTradeBracketManager {
   final List<ManagedBracketTrade> _brackets = [];
   final Set<String> _exitingIds = {};
   final ValueNotifier<int> versionNotifier = ValueNotifier<int>(0);
+  Timer? _brokerSyncTimer;
+  bool _syncInFlight = false;
 
   List<ManagedBracketTrade> get activeBrackets =>
       List.unmodifiable(_brackets.where((b) => !b.isClosed));
 
-  static double snapToTick(double price, {double tickSize = 0.05}) {
-    if (price <= 0) return tickSize;
-    final snapped = (price / tickSize).round() * tickSize;
-    return double.parse(math.max(tickSize, snapped).toStringAsFixed(2));
+  @visibleForTesting
+  void registerBracketForTest(ManagedBracketTrade b) {
+    _brackets.insert(0, b);
+    versionNotifier.value++;
   }
+
+  @visibleForTesting
+  void clearBracketsForTest() {
+    _brackets.clear();
+    _exitingIds.clear();
+    _brokerSyncTimer?.cancel();
+    _brokerSyncTimer = null;
+    versionNotifier.value++;
+  }
+
+  static double snapToTick(double price, {double tickSize = 0.05}) =>
+      BrokerExecutionSafety.snapToTick(price, tickSize: tickSize);
 
   /// Pure Trailing SL calculator (also tested in unit tests).
   static double computeTrailedStopLoss({
@@ -140,6 +184,160 @@ class LiveTradeBracketManager {
     }
   }
 
+  void _ensureBrokerSyncTimer() {
+    final hasLive = _brackets.any((b) => !b.isClosed && b.mode == 'LIVE');
+    if (!hasLive) {
+      _brokerSyncTimer?.cancel();
+      _brokerSyncTimer = null;
+      return;
+    }
+    _brokerSyncTimer ??= Timer.periodic(
+      const Duration(seconds: 10),
+      (_) => unawaited(syncWithBrokerNow()),
+    );
+  }
+
+  /// Syncs active LIVE brackets against real Angel One OrderBook & Net Positions.
+  Future<int> syncWithBrokerNow() async {
+    if (_syncInFlight) return 0;
+    final hasLive = _brackets.any((b) => !b.isClosed && b.mode == 'LIVE');
+    if (!hasLive) {
+      _ensureBrokerSyncTimer();
+      return 0;
+    }
+    _syncInFlight = true;
+    try {
+      final positions = await AngelSmartApiEngine.instance.fetchBrokerPositions();
+      final orders = await AngelSmartApiEngine.instance.fetchBrokerOrderBook();
+      if (positions == null || orders == null) return 0;
+      return await reconcileWithBrokerSnapshot(
+        positions: positions,
+        orders: orders,
+        cancelOrphanSlOnBroker: true,
+        persistToDb: true,
+      );
+    } catch (_err, _st) {
+      AppErrorLogger.record('live_trade_bracket_manager', _err, _st);
+      return 0;
+    } finally {
+      _syncInFlight = false;
+      _ensureBrokerSyncTimer();
+    }
+  }
+
+  /// Pure/testable broker reconciliation: prevents duplicate exits & syncs external SL edits/fills.
+  Future<int> reconcileWithBrokerSnapshot({
+    required List<Map<String, dynamic>> positions,
+    required List<Map<String, dynamic>> orders,
+    bool cancelOrphanSlOnBroker = true,
+    bool persistToDb = true,
+  }) async {
+    int actions = 0;
+    for (final b in _brackets.toList()) {
+      if (b.isClosed || b.mode != 'LIVE' || _exitingIds.contains(b.id)) continue;
+
+      bool entryStillPending = false;
+      for (final eid in b.entryOrderIds) {
+        final eo = BrokerExecutionSafety.findOrderById(orders, eid);
+        final st = (eo?['status'] ?? eo?['orderstatus'] ?? '').toString().toLowerCase();
+        if (st.contains('open') || st.contains('pending')) {
+          entryStillPending = true;
+          break;
+        }
+      }
+      if (entryStillPending) continue;
+
+      // 1. Check if any physical SL slice filled on Angel One
+      double slFillPrice = 0.0;
+      bool slFilled = false;
+      for (final sid in b.slOrderIds) {
+        final so = BrokerExecutionSafety.findOrderById(orders, sid);
+        if (so == null) continue;
+        final st = (so['status'] ?? so['orderstatus'] ?? '').toString().toLowerCase();
+        if (st == 'complete' || st == 'filled') {
+          slFilled = true;
+          slFillPrice =
+              double.tryParse((so['averageprice'] ?? so['price'] ?? '0').toString()) ?? 0.0;
+          break;
+        }
+      }
+      if (slFilled) {
+        final px = slFillPrice > 0 ? slFillPrice : (b.currentSl > 0 ? b.currentSl : b.lastLtp);
+        await _closeBracket(
+          b,
+          px,
+          'BROKER SL FILLED @ ₹${px.toStringAsFixed(2)}',
+          outcomeStatus: 'SL_HIT',
+          skipBrokerExitOrder: true,
+          cancelRemainingSl: cancelOrphanSlOnBroker,
+          persistToDb: persistToDb,
+        );
+        actions++;
+        continue;
+      }
+
+      // 2. Check actual broker net position for external manual exit
+      final netQty = BrokerExecutionSafety.extractBrokerNetQty(positions, b.symbolToken);
+      final expectedSign = b.side == 'BUY' ? 1 : -1;
+      final alignedQty = netQty * expectedSign;
+      if (alignedQty <= 0) {
+        await _closeBracket(
+          b,
+          b.lastLtp > 0 ? b.lastLtp : b.entryPrice,
+          'EXTERNAL BROKER EXIT SYNCED',
+          outcomeStatus: 'EXTERNAL_EXIT',
+          skipBrokerExitOrder: true,
+          cancelRemainingSl: cancelOrphanSlOnBroker,
+          persistToDb: persistToDb,
+        );
+        actions++;
+        continue;
+      }
+
+      // 3. Sync external manual SL trigger modification on Angel One app/web
+      for (final sid in b.slOrderIds) {
+        final so = BrokerExecutionSafety.findOrderById(orders, sid);
+        if (so == null) continue;
+        final st = (so['status'] ?? so['orderstatus'] ?? '').toString().toLowerCase();
+        if (st.contains('trigger') || st.contains('open')) {
+          final trig = double.tryParse((so['triggerprice'] ?? '0').toString()) ?? 0.0;
+          if (trig > 0 && (trig - b.currentSl).abs() >= 0.05) {
+            b.currentSl = snapToTick(trig);
+            b.statusNote = 'SL SYNCED FROM BROKER ₹${b.currentSl.toStringAsFixed(2)}';
+            actions++;
+          }
+        }
+      }
+
+      // 4. Sync external partial qty reduction so SL never exceeds remaining broker position
+      if (alignedQty < b.remainingQuantity) {
+        b.remainingQuantity = alignedQty;
+        b.statusNote = 'QTY SYNCED: $alignedQty (EXTERNAL PARTIAL)';
+        if (cancelOrphanSlOnBroker && b.slOrderIds.length == 1 && b.currentSl > 0) {
+          final sid = b.slOrderIds.first;
+          b.slOrderQtyById[sid] = alignedQty;
+          final slLimit = BrokerExecutionSafety.computeDynamicSlLimitPrice(
+            side: b.side,
+            triggerPrice: b.currentSl,
+            liveSpreadPts: b.lastSpreadPts,
+          );
+          unawaited(AngelSmartApiEngine.instance.modifyBrokerOrder(
+            orderId: sid,
+            tradingSymbol: b.tradingSymbol,
+            symbolToken: b.symbolToken,
+            exchange: b.exchange,
+            quantity: alignedQty,
+            price: slLimit,
+            triggerPrice: b.currentSl,
+          ));
+        }
+        actions++;
+      }
+    }
+    if (actions > 0) versionNotifier.value++;
+    return actions;
+  }
+
   Future<QuickPunchResult> punchTrade({
     required UnderlyingIndex index,
     required String expiry,
@@ -159,6 +357,7 @@ class LiveTradeBracketManager {
     required double trailingStepPts,
     required bool breakEvenEnabled,
     double? deltaAtEntry,
+    double liveSpreadPts = 0.0,
   }) async {
     if (symbolToken.isEmpty || lots <= 0 || lotSize <= 0 || ltp <= 0) {
       return const QuickPunchResult(
@@ -181,53 +380,95 @@ class LiveTradeBracketManager {
     final tpSnapped = targetPrice > 0 ? snapToTick(targetPrice) : 0.0;
 
     String entryOrderId = 'PAPER_$nowMs';
+    final entryOrderIds = <String>[];
     String slOrderId = '';
+    final slOrderIds = <String>[];
+    final slOrderQtyById = <String, int>{};
+    int executedQty = qty;
     String statusNote = mode == 'LIVE' ? 'LIVE ACTIVE' : 'PAPER ACTIVE';
 
     if (mode == 'LIVE') {
-      final entryResp = await AngelSmartApiEngine.instance.placeBrokerOrder(
-        tradingSymbol: sym,
-        symbolToken: symbolToken,
-        exchange: exchange,
-        transactionType: side,
-        quantity: qty,
-        orderType: orderType,
-        variety: 'NORMAL',
-        productType: 'INTRADAY',
-        price: orderType == 'LIMIT' ? execPrice : 0.0,
+      final entrySlices = BrokerExecutionSafety.sliceQuantityByFreezeLimit(
+        totalQty: qty,
+        lotSize: lotSize,
+        indexName: index.label,
       );
-      if (entryResp['ok'] != true) {
-        return QuickPunchResult(
-          success: false,
-          message: (entryResp['message'] ?? 'Angel order rejected').toString(),
-        );
-      }
-      entryOrderId = (entryResp['orderId'] ?? 'ANGEL_$nowMs').toString();
-
-      // Immediately place physical server-side STOPLOSS_LIMIT order on Angel One
-      if (slSnapped > 0) {
-        final exitSide = side == 'BUY' ? 'SELL' : 'BUY';
-        final slLimit = side == 'BUY'
-            ? snapToTick(math.max(0.05, slSnapped - math.max(0.50, slSnapped * 0.01)))
-            : snapToTick(slSnapped + math.max(0.50, slSnapped * 0.01));
-        final slResp = await AngelSmartApiEngine.instance.placeBrokerOrder(
+      int filledTotal = 0;
+      String? rejectMsg;
+      for (final sliceQty in entrySlices) {
+        final entryResp = await AngelSmartApiEngine.instance.placeBrokerOrder(
           tradingSymbol: sym,
           symbolToken: symbolToken,
           exchange: exchange,
-          transactionType: exitSide,
-          quantity: qty,
-          orderType: 'STOPLOSS_LIMIT',
-          variety: 'STOPLOSS',
+          transactionType: side,
+          quantity: sliceQty,
+          orderType: orderType,
+          variety: 'NORMAL',
           productType: 'INTRADAY',
-          price: slLimit,
-          triggerPrice: slSnapped,
+          price: orderType == 'LIMIT' ? execPrice : 0.0,
         );
-        if (slResp['ok'] == true) {
-          slOrderId = (slResp['orderId'] ?? '').toString();
-          statusNote = 'LIVE + SERVER SL #$slOrderId';
-        } else {
-          statusNote = 'LIVE (SL placement warning: ${slResp['message']})';
+        if (entryResp['ok'] != true) {
+          rejectMsg = (entryResp['message'] ?? 'Angel order rejected').toString();
+          break;
         }
+        final oid =
+            (entryResp['orderId'] ?? 'ANGEL_${nowMs}_${entryOrderIds.length}').toString();
+        entryOrderIds.add(oid);
+        filledTotal += sliceQty;
+      }
+      if (filledTotal <= 0) {
+        return QuickPunchResult(
+          success: false,
+          message: rejectMsg ?? 'Angel order rejected',
+        );
+      }
+      executedQty = filledTotal;
+      entryOrderId = entryOrderIds.first;
+
+      // Immediately place physical server-side STOPLOSS_LIMIT slice(s) with dynamic spread-aware buffer
+      if (slSnapped > 0) {
+        final exitSide = side == 'BUY' ? 'SELL' : 'BUY';
+        final slLimit = BrokerExecutionSafety.computeDynamicSlLimitPrice(
+          side: side,
+          triggerPrice: slSnapped,
+          liveSpreadPts: liveSpreadPts,
+        );
+        final slSlices = BrokerExecutionSafety.sliceQuantityByFreezeLimit(
+          totalQty: executedQty,
+          lotSize: lotSize,
+          indexName: index.label,
+        );
+        for (final slQty in slSlices) {
+          final slResp = await AngelSmartApiEngine.instance.placeBrokerOrder(
+            tradingSymbol: sym,
+            symbolToken: symbolToken,
+            exchange: exchange,
+            transactionType: exitSide,
+            quantity: slQty,
+            orderType: 'STOPLOSS_LIMIT',
+            variety: 'STOPLOSS',
+            productType: 'INTRADAY',
+            price: slLimit,
+            triggerPrice: slSnapped,
+          );
+          if (slResp['ok'] == true) {
+            final sid = (slResp['orderId'] ?? '').toString();
+            if (sid.isNotEmpty) {
+              slOrderIds.add(sid);
+              slOrderQtyById[sid] = slQty;
+            }
+          }
+        }
+        if (slOrderIds.isNotEmpty) {
+          slOrderId = slOrderIds.first;
+          final sliceTag = slOrderIds.length > 1 ? ' (${slOrderIds.length} slices)' : '';
+          statusNote = 'LIVE + SERVER SL #$slOrderId$sliceTag';
+        } else {
+          statusNote = 'LIVE (SL placement warning)';
+        }
+      }
+      if (rejectMsg != null) {
+        statusNote = '$statusNote • Partial Slice ($executedQty/$qty)';
       }
     }
 
@@ -242,7 +483,8 @@ class LiveTradeBracketManager {
       exchange: exchange,
       symbolToken: symbolToken,
       tradingSymbol: sym,
-      quantity: qty,
+      quantity: executedQty,
+      remainingQuantity: executedQty,
       lotSize: lotSize,
       entryPrice: execPrice,
       currentSl: slSnapped,
@@ -250,13 +492,18 @@ class LiveTradeBracketManager {
       trailingStepPts: trailingStepPts,
       breakEvenEnabled: breakEvenEnabled,
       entryOrderId: entryOrderId,
+      entryOrderIds: entryOrderIds.isEmpty ? [entryOrderId] : entryOrderIds,
       slOrderId: slOrderId,
+      slOrderIds: slOrderIds,
+      slOrderQtyById: slOrderQtyById,
       lastLtp: ltp,
+      lastSpreadPts: liveSpreadPts,
       statusNote: statusNote,
     );
 
     _brackets.insert(0, bracket);
     versionNotifier.value++;
+    _ensureBrokerSyncTimer();
 
     try {
       await ForeverDatabase.instance.saveOrder(TradeOrder(
@@ -270,14 +517,14 @@ class LiveTradeBracketManager {
         strike: strike,
         optionType: optType,
         side: side,
-        quantity: qty,
-        filledQty: qty,
+        quantity: executedQty,
+        filledQty: executedQty,
         price: execPrice,
         limitPrice: execPrice,
         status: 'FILLED',
         mode: mode,
         reason:
-            'QuickPunch $mode $orderType | SL:${slSnapped > 0 ? slSnapped.toStringAsFixed(2) : "OFF"} TP:${tpSnapped > 0 ? tpSnapped.toStringAsFixed(2) : "OFF"} Trail:${trailingStepPts > 0 ? trailingStepPts.toStringAsFixed(1) : "OFF"}',
+            'QuickPunch $mode $orderType | Slices:${bracket.entryOrderIds.length} SL:${slSnapped > 0 ? slSnapped.toStringAsFixed(2) : "OFF"} TP:${tpSnapped > 0 ? tpSnapped.toStringAsFixed(2) : "OFF"}',
         legacyUnverified: false,
       ));
 
@@ -294,7 +541,7 @@ class LiveTradeBracketManager {
         symbolToken: symbolToken,
         mode: mode,
         side: side,
-        quantity: qty,
+        quantity: executedQty,
         entryPrice: execPrice,
         vwapAtEntry: vwapSnap.hasData ? vwapSnap.sessionVwap : null,
         ema6AtEntry: vwapSnap.hasData ? vwapSnap.ema6 : null,
@@ -314,23 +561,37 @@ class LiveTradeBracketManager {
     return QuickPunchResult(
       success: true,
       message: mode == 'LIVE'
-          ? 'LIVE Order Punched (#$entryOrderId)${slOrderId.isNotEmpty ? " • Physical SL #$slOrderId" : ""}'
-          : 'PAPER Order Filled @ ₹${execPrice.toStringAsFixed(2)} (SL/TP/Trail armed)',
+          ? 'LIVE Punched (#$entryOrderId • ${bracket.entryOrderIds.length} slice)${slOrderId.isNotEmpty ? " • Physical SL #$slOrderId" : ""}'
+          : 'PAPER Filled @ ₹${execPrice.toStringAsFixed(2)} (SL/TP/Trail armed)',
       bracket: bracket,
     );
   }
 
-  /// Called on every live WS tick (even in background Foreground Service) to enforce TP & Auto Trailing SL.
+  /// Called on every live WS tick to enforce Spread-Spike Guard, TP & Dynamic Auto Trailing SL.
   void onLiveTick(LiveWsTick tick) {
     if (_brackets.isEmpty || tick.ltp <= 0) return;
     final nowMs = tick.receivedAtMs;
     bool changed = false;
+
+    final spread = BrokerExecutionSafety.evaluateSpreadSpike(
+      bestBid: tick.bestBid,
+      bestAsk: tick.bestAsk,
+      ltp: tick.ltp,
+    );
 
     for (final b in _brackets) {
       if (b.isClosed || b.symbolToken != tick.token) continue;
       b.lastLtp = tick.ltp;
       if (tick.ltp > b.highestLtp) b.highestLtp = tick.ltp;
       if (tick.ltp < b.lowestLtp) b.lowestLtp = tick.ltp;
+      if (spread.spreadPts > 0) {
+        b.lastSpreadPts = spread.spreadPts;
+        b.lastSpreadPct = spread.spreadPct;
+        b.spreadAlertActive = spread.isWarning || spread.isCritical;
+        if (spread.isCritical && !b.statusNote.contains('SPREAD')) {
+          b.statusNote = '[${spread.label}] ${b.statusNote}';
+        }
+      }
       changed = true;
 
       // 1. Target Profit (TP) Check
@@ -354,7 +615,7 @@ class LiveTradeBracketManager {
               ? tick.ltp <= b.currentSl
               : tick.ltp >= b.currentSl);
       if (slHit) {
-        if (b.mode == 'PAPER' || b.slOrderId.isEmpty) {
+        if (b.mode == 'PAPER' || b.slOrderIds.isEmpty) {
           unawaited(_closeBracket(
             b,
             tick.ltp,
@@ -365,7 +626,7 @@ class LiveTradeBracketManager {
         }
       }
 
-      // 3. Auto Trailing SL (throttled to min 1.5s between broker modifyOrder calls)
+      // 3. Auto Trailing SL (spread-aware dynamic SL limit gap across all SL slices)
       if (b.trailingStepPts > 0 && (nowMs - b.lastSlModifyMs) >= 1500) {
         final best = b.side == 'BUY' ? b.highestLtp : b.lowestLtp;
         final nextSl = computeTrailedStopLoss(
@@ -383,19 +644,27 @@ class LiveTradeBracketManager {
           b.currentSl = nextSl;
           b.lastSlModifyMs = nowMs;
           b.statusNote = 'SL TRAILED → ₹${nextSl.toStringAsFixed(2)}';
-          if (b.mode == 'LIVE' && b.slOrderId.isNotEmpty) {
-            final slLimit = b.side == 'BUY'
-                ? snapToTick(math.max(0.05, nextSl - math.max(0.50, nextSl * 0.01)))
-                : snapToTick(nextSl + math.max(0.50, nextSl * 0.01));
-            unawaited(AngelSmartApiEngine.instance.modifyBrokerOrder(
-              orderId: b.slOrderId,
-              tradingSymbol: b.tradingSymbol,
-              symbolToken: b.symbolToken,
-              exchange: b.exchange,
-              quantity: b.quantity,
-              price: slLimit,
+          if (b.mode == 'LIVE' && b.slOrderIds.isNotEmpty) {
+            final recentRange = (b.highestLtp - b.lowestLtp) * 0.25;
+            final slLimit = BrokerExecutionSafety.computeDynamicSlLimitPrice(
+              side: b.side,
               triggerPrice: nextSl,
-            ));
+              liveSpreadPts: b.lastSpreadPts,
+              recentRangePts: recentRange,
+            );
+            for (final sid in b.slOrderIds) {
+              final sQty = b.slOrderQtyById[sid] ?? b.remainingQuantity;
+              if (sQty <= 0) continue;
+              unawaited(AngelSmartApiEngine.instance.modifyBrokerOrder(
+                orderId: sid,
+                tradingSymbol: b.tradingSymbol,
+                symbolToken: b.symbolToken,
+                exchange: b.exchange,
+                quantity: sQty,
+                price: slLimit,
+                triggerPrice: nextSl,
+              ));
+            }
           }
         }
       }
@@ -419,36 +688,54 @@ class LiveTradeBracketManager {
     double exitPrice,
     String reason, {
     String outcomeStatus = 'MANUAL_EXIT',
+    bool skipBrokerExitOrder = false,
+    bool cancelRemainingSl = true,
+    bool persistToDb = true,
   }) async {
     if (b.isClosed || _exitingIds.contains(b.id)) return;
     _exitingIds.add(b.id);
     try {
       final exitSide = b.side == 'BUY' ? 'SELL' : 'BUY';
       if (b.mode == 'LIVE') {
-        if (b.slOrderId.isNotEmpty) {
-          await AngelSmartApiEngine.instance
-              .cancelBrokerOrder(orderId: b.slOrderId, variety: 'STOPLOSS');
+        if (cancelRemainingSl) {
+          for (final sid in b.slOrderIds) {
+            if (sid.isEmpty) continue;
+            await AngelSmartApiEngine.instance
+                .cancelBrokerOrder(orderId: sid, variety: 'STOPLOSS');
+          }
         }
-        await AngelSmartApiEngine.instance.placeBrokerOrder(
-          tradingSymbol: b.tradingSymbol,
-          symbolToken: b.symbolToken,
-          exchange: b.exchange,
-          transactionType: exitSide,
-          quantity: b.quantity,
-          orderType: 'MARKET',
-          variety: 'NORMAL',
-          productType: 'INTRADAY',
-        );
+        if (!skipBrokerExitOrder && b.remainingQuantity > 0) {
+          final exitSlices = BrokerExecutionSafety.sliceQuantityByFreezeLimit(
+            totalQty: b.remainingQuantity,
+            lotSize: b.lotSize,
+            indexName: b.indexName,
+          );
+          for (final exQty in exitSlices) {
+            await AngelSmartApiEngine.instance.placeBrokerOrder(
+              tradingSymbol: b.tradingSymbol,
+              symbolToken: b.symbolToken,
+              exchange: b.exchange,
+              transactionType: exitSide,
+              quantity: exQty,
+              orderType: 'MARKET',
+              variety: 'NORMAL',
+              productType: 'INTRADAY',
+            );
+          }
+        }
       }
       b.isClosed = true;
       b.statusNote = reason;
       versionNotifier.value++;
+      _ensureBrokerSyncTimer();
+
+      if (!persistToDb) return;
 
       final nowMs = DateTime.now().millisecondsSinceEpoch;
       final pnl = (b.side == 'BUY'
               ? (exitPrice - b.entryPrice)
               : (b.entryPrice - exitPrice)) *
-          b.quantity;
+          b.remainingQuantity;
 
       await ForeverDatabase.instance.saveOrder(TradeOrder(
         orderId: 'EXIT_${b.id}_$nowMs',
@@ -461,8 +748,8 @@ class LiveTradeBracketManager {
         strike: b.strike,
         optionType: b.optionType,
         side: exitSide,
-        quantity: b.quantity,
-        filledQty: b.quantity,
+        quantity: b.remainingQuantity,
+        filledQty: b.remainingQuantity,
         price: exitPrice,
         limitPrice: exitPrice,
         status: 'FILLED',

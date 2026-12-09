@@ -1231,4 +1231,62 @@ class AngelSmartApiEngine {
       return false;
     }
   }
+
+  /// Fetches live Angel One order book for bracket reconciliation (null on auth/network failure).
+  Future<List<Map<String, dynamic>>?> fetchBrokerOrderBook() async {
+    final ok = await ensureSession();
+    if (!ok || jwtToken.isEmpty) return null;
+    try {
+      final resp = await http
+          .get(
+            Uri.parse('https://apiconnect.angelone.in/rest/secure/angelbroking/order/v1/getOrderBook'),
+            headers: _brokerJsonHeaders(),
+          )
+          .timeout(const Duration(seconds: 8));
+      if (resp.statusCode != 200) return null;
+      final decoded = jsonDecode(resp.body);
+      if (decoded is Map && decoded['status'] == true) {
+        final raw = decoded['data'];
+        if (raw is List) {
+          return raw
+              .whereType<Map>()
+              .map((e) => Map<String, dynamic>.from(e))
+              .toList();
+        }
+        return const [];
+      }
+    } catch (_err, _st) {
+      AppErrorLogger.record('angel_smartapi_engine', _err, _st);
+    }
+    return null;
+  }
+
+  /// Fetches live Angel One net positions for external-exit & qty reconciliation (null on error).
+  Future<List<Map<String, dynamic>>?> fetchBrokerPositions() async {
+    final ok = await ensureSession();
+    if (!ok || jwtToken.isEmpty) return null;
+    try {
+      final resp = await http
+          .get(
+            Uri.parse('https://apiconnect.angelone.in/rest/secure/angelbroking/order/v1/getPosition'),
+            headers: _brokerJsonHeaders(),
+          )
+          .timeout(const Duration(seconds: 8));
+      if (resp.statusCode != 200) return null;
+      final decoded = jsonDecode(resp.body);
+      if (decoded is Map && decoded['status'] == true) {
+        final raw = decoded['data'];
+        if (raw is List) {
+          return raw
+              .whereType<Map>()
+              .map((e) => Map<String, dynamic>.from(e))
+              .toList();
+        }
+        return const [];
+      }
+    } catch (_err, _st) {
+      AppErrorLogger.record('angel_smartapi_engine', _err, _st);
+    }
+    return null;
+  }
 }

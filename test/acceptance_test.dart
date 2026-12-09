@@ -16,6 +16,7 @@ import 'package:ai_options_pro/engine/option_vwap_ema_engine.dart';
 import 'package:ai_options_pro/engine/kronos_mini_engine.dart';
 import 'package:ai_options_pro/engine/ml_calibration_store.dart';
 import 'package:ai_options_pro/engine/vault_backup_service.dart';
+import 'package:ai_options_pro/engine/broker_execution_safety.dart';
 import 'package:ai_options_pro/engine/risk_engine.dart';
 import 'package:ai_options_pro/engine/statutory_cost_service.dart';
 import 'package:ai_options_pro/engine/backtest_engine.dart';
@@ -969,5 +970,95 @@ void main() {
     final bars = (decoded['db_tables'] as Map)['one_min_bars'] as List;
     expect((bars.first as Map)['close'], closeTo(142.8512345, 1e-7));
     expect((bars.first as Map)['delta'], closeTo(0.5123456, 1e-7));
+  });
+
+  group('Step 2: Live Execution Safety (Freeze-Slice, Dynamic SL, Spread Guard, Broker Sync)', () {
+    test('Freeze-quantity auto-slicer chunks multi-lot NIFTY/BANKNIFTY/SENSEX orders accurately', () {
+      expect(
+        BrokerExecutionSafety.sliceQuantityByFreezeLimit(totalQty: 2400, lotSize: 75, indexName: 'NIFTY 50'),
+        equals([1800, 600]),
+      );
+      expect(
+        BrokerExecutionSafety.sliceQuantityByFreezeLimit(totalQty: 900, lotSize: 30, indexName: 'BANK NIFTY'),
+        equals([600, 300]),
+      );
+      expect(
+        BrokerExecutionSafety.sliceQuantityByFreezeLimit(totalQty: 1400, lotSize: 20, indexName: 'SENSEX'),
+        equals([1000, 400]),
+      );
+    });
+
+    test('Dynamic SL trigger-to-limit buffer widens smoothly on live bid-ask spread spikes', () {
+      final calm = BrokerExecutionSafety.computeDynamicSlLimitPrice(
+        side: 'BUY',
+        triggerPrice: 100.0,
+        liveSpreadPts: 0.20,
+      );
+      final volatile = BrokerExecutionSafety.computeDynamicSlLimitPrice(
+        side: 'BUY',
+        triggerPrice: 100.0,
+        liveSpreadPts: 3.0,
+      );
+      expect(calm, lessThan(100.0));
+      expect(volatile, lessThan(calm));
+      expect(volatile, greaterThanOrEqualTo(94.0));
+
+      final sp = BrokerExecutionSafety.evaluateSpreadSpike(bestBid: 98.0, bestAsk: 102.0, ltp: 100.0);
+      expect(sp.isCritical, isTrue);
+      expect(sp.spreadPct, closeTo(4.0, 0.05));
+    });
+
+    test('Broker reconciler closes LIVE bracket on external exit & syncs manual SL edit without duplicate exit', () async {
+      final mgr = LiveTradeBracketManager.instance;
+      mgr.clearBracketsForTest();
+      final b = ManagedBracketTrade(
+        id: 'BRK_SYNC_1',
+        mode: 'LIVE',
+        indexName: 'NIFTY 50',
+        expiry: '2026-12-10',
+        strike: 25500,
+        optionType: 'CE',
+        side: 'BUY',
+        exchange: 'NFO',
+        symbolToken: '99123',
+        tradingSymbol: 'NIFTY10DEC25500CE',
+        quantity: 75,
+        lotSize: 75,
+        entryPrice: 120.0,
+        currentSl: 100.0,
+        targetPrice: 150.0,
+        trailingStepPts: 10.0,
+        breakEvenEnabled: true,
+        entryOrderId: 'ORD_E1',
+        slOrderId: 'ORD_SL1',
+        lastLtp: 125.0,
+      );
+      mgr.registerBracketForTest(b);
+
+      await mgr.reconcileWithBrokerSnapshot(
+        positions: [{'symboltoken': '99123', 'netqty': '75'}],
+        orders: [
+          {'orderid': 'ORD_E1', 'status': 'complete'},
+          {'orderid': 'ORD_SL1', 'status': 'trigger pending', 'triggerprice': '112.50'},
+        ],
+        cancelOrphanSlOnBroker: false,
+        persistToDb: false,
+      );
+      expect(b.isClosed, isFalse);
+      expect(b.currentSl, closeTo(112.50, 0.01));
+
+      await mgr.reconcileWithBrokerSnapshot(
+        positions: [{'symboltoken': '99123', 'netqty': '0'}],
+        orders: [
+          {'orderid': 'ORD_E1', 'status': 'complete'},
+          {'orderid': 'ORD_SL1', 'status': 'cancelled'},
+        ],
+        cancelOrphanSlOnBroker: false,
+        persistToDb: false,
+      );
+      expect(b.isClosed, isTrue);
+      expect(b.statusNote, contains('EXTERNAL BROKER EXIT'));
+      mgr.clearBracketsForTest();
+    });
   });
 }
