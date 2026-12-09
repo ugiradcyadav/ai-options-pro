@@ -11,7 +11,7 @@ class ForeverDatabase {
   static final ForeverDatabase instance = ForeverDatabase._();
   ForeverDatabase._();
 
-  static const int _dbVersion = 6;
+  static const int _dbVersion = 7;
   static const String _dbFileName = 'ai_options_pro_forever.db';
   Database? _db;
 
@@ -34,10 +34,14 @@ class ForeverDatabase {
     await _createOptionCandleDeltasTable(db);
     await _createEvaluationHistoryTable(db);
     await _createMlCalibrationStateTable(db);
+    await _createIvDailyHistoryTable(db);
   }
 
   Future<void> _onUpgrade(
       Database db, int oldVersion, int newVersion) async {
+    if (oldVersion < 7) {
+      await _createIvDailyHistoryTable(db);
+    }
     if (oldVersion < 6) {
       await _createEvaluationHistoryTable(db);
       await _createMlCalibrationStateTable(db);
@@ -904,6 +908,7 @@ class ForeverDatabase {
     'positions',
     'risk_config',
     'saved_strategies',
+    'iv_daily_history',
   ];
 
   Future<Map<String, List<DbRow>>> exportAllTablesForVault() async {
@@ -1009,5 +1014,88 @@ class ForeverDatabase {
       AppErrorLogger.record('forever_db', _err, _st);
     }
     return counts;
+  }
+
+  Future<void> _createIvDailyHistoryTable(Database db) async {
+    await db.execute(
+      'CREATE TABLE IF NOT EXISTS iv_daily_history ('
+      'index_name TEXT NOT NULL, '
+      'ist_date TEXT NOT NULL, '
+      'atm_iv_pct REAL NOT NULL, '
+      'high_iv_pct REAL NOT NULL, '
+      'low_iv_pct REAL NOT NULL, '
+      'india_vix REAL DEFAULT 0, '
+      'updated_at_ms INTEGER NOT NULL, '
+      'PRIMARY KEY (index_name, ist_date)'
+      ')',
+    );
+  }
+
+  /// Stores/updates daily ATM IV snapshot per index for 30-90 day IVP & IVR calculations.
+  Future<void> upsertDailyIvSnapshot({
+    required String indexName,
+    required String istDate,
+    required double atmIvPct,
+    double indiaVix = 0.0,
+    int? updatedAtMs,
+  }) async {
+    if (indexName.isEmpty || istDate.isEmpty || atmIvPct <= 0 || atmIvPct > 250) return;
+    try {
+      final db = await database;
+      final existing = await db.query(
+        'iv_daily_history',
+        where: 'index_name = ? AND ist_date = ?',
+        whereArgs: [indexName, istDate],
+        limit: 1,
+      );
+      double hi = atmIvPct;
+      double lo = atmIvPct;
+      if (existing.isNotEmpty) {
+        final prevHi = (existing.first['high_iv_pct'] as num?)?.toDouble() ?? atmIvPct;
+        final prevLo = (existing.first['low_iv_pct'] as num?)?.toDouble() ?? atmIvPct;
+        if (prevHi > hi) hi = prevHi;
+        if (prevLo > 0 && prevLo < lo) lo = prevLo;
+      }
+      await db.insert(
+        'iv_daily_history',
+        {
+          'index_name': indexName,
+          'ist_date': istDate,
+          'atm_iv_pct': atmIvPct,
+          'high_iv_pct': hi,
+          'low_iv_pct': lo,
+          'india_vix': indiaVix,
+          'updated_at_ms': updatedAtMs ?? DateTime.now().millisecondsSinceEpoch,
+        },
+        conflictAlgorithm: ConflictAlgorithm.replace,
+      );
+    } catch (_err, _st) {
+      AppErrorLogger.record('forever_db', _err, _st);
+    }
+  }
+
+  /// Loads up to [limitDays] recent daily ATM IV values (oldest -> newest) for IVP/IVR.
+  Future<List<double>> loadRecentDailyIvHistory({
+    required String indexName,
+    int limitDays = 90,
+  }) async {
+    try {
+      final db = await database;
+      final rows = await db.query(
+        'iv_daily_history',
+        columns: ['atm_iv_pct'],
+        where: 'index_name = ?',
+        whereArgs: [indexName],
+        orderBy: 'ist_date DESC',
+        limit: limitDays,
+      );
+      return rows.reversed
+          .map((r) => (r['atm_iv_pct'] as num?)?.toDouble() ?? 0.0)
+          .where((v) => v > 0)
+          .toList();
+    } catch (_err, _st) {
+      AppErrorLogger.record('forever_db', _err, _st);
+      return const [];
+    }
   }
 }

@@ -109,7 +109,7 @@ class _QuickTradeSheetState extends State<_QuickTradeSheet> {
         text: LiveTradeBracketManager.snapToTick(ltp * 0.85).toStringAsFixed(2));
     _tpCtrl = TextEditingController(
         text: LiveTradeBracketManager.snapToTick(ltp * 1.25).toStringAsFixed(2));
-    final defaultTrailAdd = ltp < 30.0 ? (ltp * 0.40).clamp(4.0, 15.0) : 15.0;
+    final defaultTrailAdd = ltp < 30.0 ? (ltp * 0.40).clamp(4.0, 15.0).toDouble() : 15.0;
     _trailPtsCtrl = TextEditingController(
         text: LiveTradeBracketManager.snapToTick(ltp + defaultTrailAdd)
             .toStringAsFixed(2));
@@ -234,7 +234,7 @@ class _QuickTradeSheetState extends State<_QuickTradeSheet> {
       targetPrice: tpVal,
       trailingStepPts: 0.0,
       breakEvenEnabled: _breakEvenLock,
-      beTriggerPts: ltp < 30.0 ? (ltp * 0.25).clamp(3.0, 10.0) : 10.0,
+      beTriggerPts: ltp < 30.0 ? (ltp * 0.25).clamp(3.0, 10.0).toDouble() : 10.0,
       trailActivationPrice: _enableTrail && trailVal > 0 ? trailVal : null,
       profitLockPct: 90.0,
       trailingLockArmed: _enableTrail,
@@ -243,9 +243,10 @@ class _QuickTradeSheetState extends State<_QuickTradeSheet> {
           : 0.0,
       tp1ExitPct: 50.0,
       deltaAtEntry: deltaVal,
-      liveSpreadPts: ((widget.isCall ? _liveRow.ceAsk : _liveRow.peAsk) -
-              (widget.isCall ? _liveRow.ceBid : _liveRow.peBid))
-          .clamp(0.0, 50.0),
+      liveSpreadPts: (((widget.isCall ? _liveRow.ceAsk : _liveRow.peAsk) ?? 0.0) -
+              ((widget.isCall ? _liveRow.ceBid : _liveRow.peBid) ?? 0.0))
+          .clamp(0.0, 50.0)
+          .toDouble(),
     );
 
     if (!mounted) return;

@@ -245,7 +245,7 @@ class LiveTradeBracketManager {
   }) {
     // 1. Percentage-based Profit Lock mode (90% lock / 10% breathing space + Charges+₹2 BE Lock)
     if (profitLockPct > 0) {
-      final lockFrac = (profitLockPct / 100.0).clamp(0.50, 0.98);
+      final lockFrac = (profitLockPct / 100.0).clamp(0.50, 0.98).toDouble();
       final beLockPrice = computeChargesAwareBreakEvenPrice(
         side: side,
         entryPrice: entryPrice,
@@ -341,9 +341,9 @@ class LiveTradeBracketManager {
     b.beTriggerPts = math.max(0.0, beTriggerPts);
     b.trailingLockArmed = trailingLockArmed;
     b.trailActivationPrice = snapToTick(trailActivationPrice);
-    b.profitLockPct = profitLockPct.clamp(50.0, 98.0);
+    b.profitLockPct = profitLockPct.clamp(50.0, 98.0).toDouble();
     if (tp1Price != null) b.tp1Price = tp1Price > 0 ? snapToTick(tp1Price) : 0.0;
-    if (tp1ExitPct != null) b.tp1ExitPct = tp1ExitPct.clamp(10.0, 90.0);
+    if (tp1ExitPct != null) b.tp1ExitPct = tp1ExitPct.clamp(10.0, 90.0).toDouble();
 
     // Immediately evaluate against current best LTP so if already in profit, SL locks right away!
     final best = b.side == 'BUY'

@@ -21,6 +21,7 @@ import '../engine/minor_intel_engine.dart';
 import '../engine/mtf_strategy_engine.dart';
 import '../engine/regime_engine.dart';
 import '../engine/behavioral_guardrails_engine.dart';
+import '../engine/buyer_edge_filters_engine.dart';
 import '../engine/spot_candle_anomaly_engine.dart';
 import '../engine/sadhu_ml_engine.dart';
 
@@ -69,6 +70,9 @@ class AppState extends ChangeNotifier {
   // Per-index real measured regime & Minor intraday intelligence
   final Map<UnderlyingIndex, MeasuredRegimeSnapshot> measuredRegimes = {};
   final Map<UnderlyingIndex, SpotCandleAnomalyReport> spotAnomalies = {};
+  final Map<UnderlyingIndex, BuyerEdgeSnapshot> buyerEdgeMap = {};
+  final Map<UnderlyingIndex, List<double>> dailyIvHistoryMap = {};
+  final Map<UnderlyingIndex, int> _lastIvPersistMs = {};
   final Map<UnderlyingIndex, IndexContributionSummary> contributions = {};
   final Map<UnderlyingIndex, StraddleGammaSnapshot?> straddleGammas = {};
   final Map<UnderlyingIndex, IntradayLevelsSnapshot> orbLevelsMap = {};
@@ -80,6 +84,10 @@ class AppState extends ChangeNotifier {
   AiSignal? get activeSignal => currentSignal;
   BacktestReport? get lastBacktestReport => latestBacktest;
   DataHealthStatus get dataHealth => MarketDataEngine.instance.dataHealth;
+
+  BuyerEdgeSnapshot get activeBuyerEdge =>
+      buyerEdgeMap[selectedIndex] ??
+      BuyerEdgeSnapshot.collecting(selectedIndex.label);
 
   SpotCandleAnomalyReport get activeSpotAnomaly =>
       spotAnomalies[selectedIndex] ??
@@ -380,6 +388,41 @@ class AppState extends ChangeNotifier {
       breadthUpPct: breadthUpPct,
     );
 
+    // Step 5: Persist daily ATM IV (throttled every 5m) & evaluate IVP/MaxPain/Short-Covering
+    final ivHist = await ForeverDatabase.instance.loadRecentDailyIvHistory(
+      indexName: selectedIndex.label,
+      limitDays: 90,
+    );
+    dailyIvHistoryMap[selectedIndex] = ivHist;
+    final nowEvalMs = DateTime.now().millisecondsSinceEpoch;
+    double spotMomForEdge = 0.0;
+    if (spotBars.length >= 2 && spotBars.first.close > 0 && spot > 0) {
+      spotMomForEdge = (spot - spotBars.first.close) / spotBars.first.close;
+    }
+    final edgeSnap = BuyerEdgeFiltersEngine.evaluateAll(
+      indexLabel: selectedIndex.label,
+      expiryIso: exp,
+      spot: spot,
+      chainRows: rows,
+      signedSpotMom: spotMomForEdge,
+      historicalDailyIvs: ivHist,
+      lookbackMinutes: StrategySettingsEngine.instance.current.lookbackMinutes,
+      nowMs: nowEvalMs,
+    );
+    buyerEdgeMap[selectedIndex] = edgeSnap;
+    final prevPersist = _lastIvPersistMs[selectedIndex] ?? 0;
+    if (edgeSnap.ivReport.currentAtmIvPct > 0 &&
+        (nowEvalMs - prevPersist) >= 300000) {
+      _lastIvPersistMs[selectedIndex] = nowEvalMs;
+      unawaited(ForeverDatabase.instance.upsertDailyIvSnapshot(
+        indexName: selectedIndex.label,
+        istDate: BehavioralGuardrailsEngine.istDayKey(nowEvalMs),
+        atmIvPct: edgeSnap.ivReport.currentAtmIvPct,
+        indiaVix: FlowDataEngine.instance.indiaVix ?? 0.0,
+        updatedAtMs: nowEvalMs,
+      ));
+    }
+
     currentSignal = MtfStrategyEngine.evaluateEntry(
       index: selectedIndex,
       expiry: exp,
@@ -396,6 +439,8 @@ class AppState extends ChangeNotifier {
       optionQuoteTimestampMs: engine.latestOptionQuoteTimestampMs(selectedIndex),
       availableExpiries: engine.availableExpiries[selectedIndex] ?? const [],
       enforceBehavioralGuardrails: true,
+      enforceBuyerEdgeFilters: true,
+      historicalDailyIvs: ivHist,
     );
   }
 

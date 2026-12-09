@@ -3,6 +3,7 @@ import '../core/models.dart';
 import '../data/strike_selector.dart';
 import 'math_greeks.dart';
 import 'behavioral_guardrails_engine.dart';
+import 'buyer_edge_filters_engine.dart';
 import 'buyer_strike_expiry_engine.dart';
 import 'kronos_mini_engine.dart';
 import 'option_vwap_ema_engine.dart';
@@ -142,6 +143,8 @@ class MtfStrategyEngine {
     int maxQuoteAgeMs = defaultMaxQuoteAgeMs,
     List<String> availableExpiries = const [],
     bool enforceBehavioralGuardrails = false,
+    bool enforceBuyerEdgeFilters = false,
+    List<double> historicalDailyIvs = const [],
   }) {
     final nowMs = timestampMsOverride ?? DateTime.now().millisecondsSinceEpoch;
     final settings = settingsOverride ?? StrategySettingsEngine.instance.current;
@@ -482,9 +485,43 @@ class MtfStrategyEngine {
       );
     }
 
-    final confidence = mlPred.isTrained
+    BuyerEdgeSnapshot? buyerEdge;
+    if (enforceBuyerEdgeFilters) {
+      buyerEdge = BuyerEdgeFiltersEngine.evaluateAll(
+        indexLabel: index.label,
+        expiryIso: expiry,
+        spot: spot,
+        chainRows: chainRows,
+        signedSpotMom: signedSpotMom,
+        historicalDailyIvs: historicalDailyIvs,
+        lookbackMinutes: settings.lookbackMinutes,
+        nowMs: nowMs,
+      );
+      if (buyerEdge.vetoNewEntries) {
+        return _noTrade(
+          index,
+          expiry,
+          nowMs,
+          'BUYER EDGE VETO: ${buyerEdge.vetoReason}',
+          extraReasons: [
+            '[IVP/IVR] ${buyerEdge.ivReport.note}',
+            '[MAX PAIN] ${buyerEdge.maxPainReport.note}',
+          ],
+        );
+      }
+    }
+
+    final bool shortCoverAligned = buyerEdge != null &&
+        ((isCall && buyerEdge.shortCoveringReport.isCeCovering) ||
+            (!isCall && buyerEdge.shortCoveringReport.isPeCovering));
+    final double scBoost = shortCoverAligned
+        ? buyerEdge.shortCoveringReport.confidenceBoostPct
+        : 0.0;
+
+    final baseConf = mlPred.isTrained
         ? (mlPred.calibratedProb * 100.0).clamp(1.0, 99.0).toDouble()
         : 50.0;
+    final confidence = (baseConf + scBoost).clamp(1.0, 99.0).toDouble();
 
     final targetPct = settings.targetPctForIndex(index) / 100.0;
     final stopPct = settings.stopLossPctForIndex(index) / 100.0;
@@ -514,6 +551,9 @@ class MtfStrategyEngine {
       '[WHY REGIME] ${regime.regimeLabel} (${regime.summaryNote})',
       '[WHY EXPIRY] ${expiryAssess.reason}',
       if (picked != null) ...picked.whySelected,
+      if (buyerEdge != null) '[IVP / IVR] ${buyerEdge.ivReport.note}',
+      if (buyerEdge != null) '[MAX PAIN] ${buyerEdge.maxPainReport.note}',
+      if (shortCoverAligned) '[SHORT COVERING] ${buyerEdge.shortCoveringReport.summary}',
       '[ML / MODEL] ${mlPred.statusNote}',
     ];
 

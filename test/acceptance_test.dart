@@ -19,6 +19,7 @@ import 'package:ai_options_pro/engine/vault_backup_service.dart';
 import 'package:ai_options_pro/engine/broker_execution_safety.dart';
 import 'package:ai_options_pro/engine/spot_candle_anomaly_engine.dart';
 import 'package:ai_options_pro/engine/behavioral_guardrails_engine.dart';
+import 'package:ai_options_pro/engine/buyer_edge_filters_engine.dart';
 import 'package:ai_options_pro/engine/risk_engine.dart';
 import 'package:ai_options_pro/engine/statutory_cost_service.dart';
 import 'package:ai_options_pro/engine/backtest_engine.dart';
@@ -1316,6 +1317,93 @@ void main() {
       expect(capBlocked.allowed, isFalse);
       expect(capBlocked.blockedReason, contains('DAILY CAP'));
       g.resetForTest();
+    });
+  });
+
+  group('Step 5: Buyer Edge Filters (IVP/IVR Crush Shield, Max Pain Pin Veto, Short-Covering)', () {
+    test('IV Percentile & IV Rank trigger IV-Crush Shield when IVP >= 80% over stored history', () {
+      final hist = <double>[11.0, 12.0, 12.5, 13.0, 13.5, 14.0, 14.5, 15.0, 16.0, 18.0, 20.0, 22.0];
+      final highRep = BuyerEdgeFiltersEngine.evaluateIvPercentile(
+        currentAtmIvPct: 21.0,
+        historicalDailyIvs: hist,
+        atmVega: 12.0,
+        atmDeltaAbs: 0.50,
+      );
+      expect(highRep.ivPercentile, isNotNull);
+      expect(highRep.ivPercentile!, greaterThanOrEqualTo(80.0));
+      expect(highRep.ivCrushRiskBlocked, isTrue);
+
+      final cheapRep = BuyerEdgeFiltersEngine.evaluateIvPercentile(
+        currentAtmIvPct: 12.2,
+        historicalDailyIvs: hist,
+        atmVega: 10.0,
+        atmDeltaAbs: 0.52,
+      );
+      expect(cheapRep.ivCrushRiskBlocked, isFalse);
+      expect(cheapRep.badge, contains('CHEAP IV'));
+    });
+
+    test('Max Pain pinning veto blocks 0-DTE pinned chop while Writer Short-Covering boosts breakout', () {
+      final nowMs = DateTime.utc(2026, 12, 10, 6, 30).millisecondsSinceEpoch;
+      StrikeRowSnapshot mkRow(int strike, int off, int ceOi, int peOi, int ceChg, int peChg) =>
+          StrikeRowSnapshot(
+            strike: strike,
+            offset: off,
+            ceSecurityId: 'C$strike',
+            peSecurityId: 'P$strike',
+            lotSize: 75,
+            ceLtp: 60.0,
+            peLtp: 58.0,
+            ceOi: ceOi,
+            peOi: peOi,
+            ceOiChange15m: ceChg,
+            peOiChange15m: peChg,
+            ceVolume: 5000,
+            peVolume: 5000,
+            ceIv: 14.0,
+            peIv: 14.2,
+            ceDelta: 0.50,
+            peDelta: -0.50,
+            ceGamma: 0.002,
+            peGamma: 0.002,
+            ceTheta: -18.0,
+            peTheta: -18.0,
+            ceVega: 5.0,
+            peVega: 5.0,
+            source: 'TEST',
+            exchangeTimestampMs: nowMs,
+            receivedAtMs: nowMs,
+          );
+
+      final pinnedChain = [
+        mkRow(25400, -2, 100000, 300000, 1000, 1000),
+        mkRow(25450, -1, 150000, 350000, 1000, 1000),
+        mkRow(25500, 0, 500000, 500000, 2000, 2000),
+        mkRow(25550, 1, 350000, 150000, 1000, 1000),
+        mkRow(25600, 2, 300000, 100000, 1000, 1000),
+      ];
+      final pinRep = BuyerEdgeFiltersEngine.evaluateMaxPainPinning(
+        chainRows: pinnedChain,
+        spot: 25505.0,
+        expiryIso: '2026-12-10',
+        signedSpotMom: 0.0001,
+        nowMs: nowMs,
+      );
+      expect(pinRep.maxPainStrike, equals(25500));
+      expect(pinRep.isPinnedTrap, isTrue);
+
+      final coverChain = [
+        mkRow(25450, -1, 120000, 250000, -25000, 15000),
+        mkRow(25500, 0, 200000, 300000, -45000, 20000),
+        mkRow(25550, 1, 180000, 150000, -20000, 5000),
+      ];
+      final scRep = BuyerEdgeFiltersEngine.evaluateWriterShortCovering(
+        chainRows: coverChain,
+        signedSpotMom: 0.0009,
+        lookbackMinutes: 15,
+      );
+      expect(scRep.isCeCovering, isTrue);
+      expect(scRep.confidenceBoostPct, greaterThanOrEqualTo(8.0));
     });
   });
 }

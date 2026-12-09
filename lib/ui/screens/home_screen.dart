@@ -14,6 +14,7 @@ import '../../state/app_state.dart';
 import '../theme/quant_theme.dart';
 import '../widgets/data_health_chip.dart';
 import '../widgets/intel_layers_panel.dart';
+import '../widgets/buyer_edge_card.dart';
 import '../widgets/spot_candle_anomaly_card.dart';
 import '../widgets/pnl_streak_heatmap.dart';
 import 'signal_details_screen.dart';
@@ -199,6 +200,8 @@ class _HomeScreenState extends State<HomeScreen> {
             const SizedBox(height: 14),
 
             SpotCandleAnomalyCard(report: appState.activeSpotAnomaly),
+            const SizedBox(height: 10),
+            BuyerEdgeCard(edge: appState.activeBuyerEdge),
             const SizedBox(height: 12),
 
             // 5. LAYER 1 (MINOR): Futures Basis, 0-DTE Straddle Decay, Depth Ladder, Heavyweights & ORB
