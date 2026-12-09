@@ -10,6 +10,7 @@ import '../../engine/execution_engine.dart';
 import '../../state/app_state.dart';
 import '../theme/quant_theme.dart';
 import '../widgets/behavioral_guardrails_sheet.dart';
+import '../widgets/expiry_backfill_sheet.dart';
 import '../widgets/vault_backup_sheet.dart';
 import '../../data/option_chain_recorder.dart';
 import '../../engine/statutory_cost_service.dart';
@@ -354,6 +355,12 @@ class _SettingsScreenState extends State<SettingsScreen> {
                         onChanged: _refreshDbStats);
                   }),
                   _tile(
+                        Icons.history_toggle_off_rounded,
+                        'Current Expiry Historical Backfill (1m)',
+                        'Download past 1m OHLCV + Greeks for chosen expiry & strikes',
+                        () => ExpiryBackfillSheet.show(context),
+                      ),
+                      _tile(
                     Icons.fiber_smart_record_outlined,
                     'Option Chain Recorder (T9)',
                     'All 4 indices full chain + 1m ML delta candles • ${OptionChainRecorder.instance.intervalMinutes}m interval',

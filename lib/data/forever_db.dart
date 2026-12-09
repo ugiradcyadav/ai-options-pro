@@ -1098,4 +1098,46 @@ class ForeverDatabase {
       return const [];
     }
   }
+
+  /// Inserts backfilled 1-minute historical bars WITHOUT overwriting live-recorded bars that carry real OI.
+  Future<int> insertHistoricalBarsIfMissing(List<OneMinEnrichedBar> bars) async {
+    if (bars.isEmpty) return 0;
+    try {
+      final db = await database;
+      final batch = db.batch();
+      for (final b in bars) {
+        batch.insert(
+          'one_min_bars',
+          b.toMap(),
+          conflictAlgorithm: ConflictAlgorithm.ignore,
+        );
+      }
+      await batch.commit(noResult: true);
+      return bars.length;
+    } catch (_err, _st) {
+      AppErrorLogger.record('forever_db', _err, _st);
+      return 0;
+    }
+  }
+
+  /// Inserts backfilled 1-minute option candle deltas WITHOUT overwriting live WebSocket rows.
+  Future<int> insertOptionCandleDeltasIfMissing(List<DbRow> rows) async {
+    if (rows.isEmpty) return 0;
+    try {
+      final db = await database;
+      final batch = db.batch();
+      for (final row in rows) {
+        batch.insert(
+          'option_candle_deltas',
+          row,
+          conflictAlgorithm: ConflictAlgorithm.ignore,
+        );
+      }
+      await batch.commit(noResult: true);
+      return rows.length;
+    } catch (_err, _st) {
+      AppErrorLogger.record('forever_db', _err, _st);
+      return 0;
+    }
+  }
 }

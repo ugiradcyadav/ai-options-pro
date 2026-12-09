@@ -1069,6 +1069,55 @@ class AngelSmartApiEngine {
         'X-PrivateKey': apiKey,
       };
 
+  int _lastHistCallMs = 0;
+
+  /// Fetches 1-minute historical candles over [fromDateIst]..[toDateIst] ('YYYY-MM-DD HH:MM')
+  /// with 420ms rate-limit pacing (safe under Angel One 3 req/sec historical quota).
+  Future<List<List<dynamic>>> fetchHistoricalCandlesRange1m({
+    required String exchange,
+    required String symbolToken,
+    required String fromDateIst,
+    required String toDateIst,
+  }) async {
+    if (symbolToken.isEmpty || fromDateIst.isEmpty || toDateIst.isEmpty) {
+      return const [];
+    }
+    final ok = await ensureSession();
+    if (!ok || jwtToken.isEmpty) return const [];
+
+    final nowMs = DateTime.now().millisecondsSinceEpoch;
+    final waitMs = 420 - (nowMs - _lastHistCallMs);
+    if (waitMs > 0) {
+      await Future.delayed(Duration(milliseconds: waitMs));
+    }
+    _lastHistCallMs = DateTime.now().millisecondsSinceEpoch;
+
+    try {
+      final resp = await http
+          .post(
+            Uri.parse('https://apiconnect.angelone.in/rest/secure/angelbroking/historical/v1/getCandleData'),
+            headers: _brokerJsonHeaders(),
+            body: jsonEncode({
+              'exchange': exchange,
+              'symboltoken': symbolToken,
+              'interval': 'ONE_MINUTE',
+              'fromdate': fromDateIst,
+              'todate': toDateIst,
+            }),
+          )
+          .timeout(const Duration(seconds: 12));
+      _lastHistCallMs = DateTime.now().millisecondsSinceEpoch;
+      if (resp.statusCode != 200) return const [];
+      final decoded = jsonDecode(resp.body);
+      if (decoded is Map && decoded['status'] == true && decoded['data'] is List) {
+        return (decoded['data'] as List).whereType<List<dynamic>>().toList();
+      }
+    } catch (_err, _st) {
+      AppErrorLogger.record('angel_smartapi_engine', _err, _st);
+    }
+    return const [];
+  }
+
   /// Fetches today 09:15 IST -> now 1-minute candles for any option contract to compute Session VWAP + 6/9 EMA.
   Future<List<List<dynamic>>> fetchIntradayOptionCandles1m({
     required String exchange,

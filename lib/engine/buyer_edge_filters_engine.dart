@@ -217,7 +217,7 @@ class BuyerEdgeFiltersEngine {
 
     final tYears = StrikeSelectionEngine.computeFractionalYearsToExpiryIst(
       expiryIso,
-      nowMs: nowMs,
+      nowUtc: nowMs != null ? DateTime.fromMillisecondsSinceEpoch(nowMs, isUtc: true) : null,
     );
     final dteDays = tYears * 365.0;
     final gex = MathGreeksEngine.computeDealerPositioning(

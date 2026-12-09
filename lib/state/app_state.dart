@@ -24,6 +24,7 @@ import '../engine/behavioral_guardrails_engine.dart';
 import '../engine/buyer_edge_filters_engine.dart';
 import '../engine/spot_candle_anomaly_engine.dart';
 import '../engine/sadhu_ml_engine.dart';
+import '../engine/strategy_settings.dart';
 
 class AppState extends ChangeNotifier {
   TradingMode tradingMode = TradingMode.paper;

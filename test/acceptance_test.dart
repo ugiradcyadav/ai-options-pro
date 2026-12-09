@@ -20,6 +20,8 @@ import 'package:ai_options_pro/engine/broker_execution_safety.dart';
 import 'package:ai_options_pro/engine/spot_candle_anomaly_engine.dart';
 import 'package:ai_options_pro/engine/behavioral_guardrails_engine.dart';
 import 'package:ai_options_pro/engine/buyer_edge_filters_engine.dart';
+import 'package:ai_options_pro/data/expiry_historical_backfill_engine.dart';
+import 'package:ai_options_pro/data/instrument_master_service.dart';
 import 'package:ai_options_pro/engine/risk_engine.dart';
 import 'package:ai_options_pro/engine/statutory_cost_service.dart';
 import 'package:ai_options_pro/engine/backtest_engine.dart';
@@ -1404,6 +1406,54 @@ void main() {
       );
       expect(scRep.isCeCovering, isTrue);
       expect(scRep.confidenceBoostPct, greaterThanOrEqualTo(8.0));
+    });
+  });
+
+  group('Step 6: Current Expiry Historical Backfill (1m OHLCV + Greeks Reconstruction)', () {
+    test('Parses Angel One 1m historical candles and reconstructs BS IV/Greeks + premium deltas', () {
+      final rawCandles = <List<dynamic>>[
+        ['2026-12-09T09:15:00+05:30', 120.0, 126.5, 118.0, 125.0, 4500],
+        ['2026-12-09T09:16:00+05:30', 125.0, 132.0, 124.0, 130.5, 6200],
+      ];
+      final parsed = ExpiryHistoricalBackfillEngine.parseAngelCandleRows(rawCandles);
+      expect(parsed.length, equals(2));
+      expect(parsed.first.close, closeTo(125.0, 0.01));
+
+      final b0 = (parsed[0].timestampMs ~/ 60000) * 60000;
+      final b1 = (parsed[1].timestampMs ~/ 60000) * 60000;
+      const contract = ResolvedContract(
+        securityId: '77001',
+        tradingSymbol: 'NIFTY10DEC25500CE',
+        index: UnderlyingIndex.nifty50,
+        expiryIso: '2026-12-10',
+        strike: 25500,
+        optionType: OptionType.ce,
+        lotSize: 75,
+        exchangeSegment: 'NFO',
+      );
+
+      final enriched = ExpiryHistoricalBackfillEngine.buildEnrichedOptionSeries(
+        contract: contract,
+        optionCandles: parsed,
+        spotCloseByMinuteMs: {b0: 25510.0, b1: 25535.0},
+        fallbackSpot: 25500.0,
+      );
+      expect(enriched.bars.length, equals(2));
+      expect(enriched.deltas.length, equals(2));
+      expect(enriched.bars[1].delta, greaterThan(0.35));
+      expect(enriched.bars[1].delta, lessThan(0.85));
+      expect(enriched.deltas[1]['premium_delta'], closeTo(5.5, 0.01));
+    });
+
+    test('Builds valid IST weekday backfill window skipping weekends', () {
+      // Monday 2026-12-07 10:30 IST = 05:00 UTC; 3 trading days back -> Thursday 2026-12-03
+      final monUtc = DateTime.utc(2026, 12, 7, 5, 0);
+      final win = ExpiryHistoricalBackfillEngine.buildIstDateWindow(
+        tradingDaysBack: 3,
+        nowUtcOverride: monUtc,
+      );
+      expect(win.fromIst, equals('2026-12-03 09:15'));
+      expect(win.toIst, equals('2026-12-07 10:30'));
     });
   });
 }
