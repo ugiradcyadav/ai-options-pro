@@ -147,11 +147,11 @@ class _AiModelLabScreenState extends State<AiModelLabScreen> {
                   _kvRow('Kronos Scored Predictions',
                       '${kCal.totalScored} (1m: ${kCal.scored1m} | 5m: ${kCal.scored5m})'),
                   _kvRow(
-                    'Kronos Hit-Rate (1m / 5m)',
-                    kCal.totalScored > 0
-                        ? '${kCal.hitRate1mPct.toStringAsFixed(1)}% / ${kCal.hitRate5mPct.toStringAsFixed(1)}%'
-                        : 'Collecting closed candles...',
-                    color: kCal.totalScored > 0
+                    'Kronos Directional Hit (1m / 5m)',
+                    (kCal.directionalScored1m + kCal.directionalScored5m) > 0
+                        ? '${kCal.directionalScored1m > 0 ? "${kCal.directionalHitRate1mPct.toStringAsFixed(1)}%" : "N/A"} / ${kCal.directionalScored5m > 0 ? "${kCal.directionalHitRate5mPct.toStringAsFixed(1)}%" : "N/A"} (Dir:${kCal.directionalScored1m + kCal.directionalScored5m} | Flat:${kCal.neutralScoredCount})'
+                        : 'Waiting directional calls (Flat:${kCal.neutralScoredCount})...',
+                    color: (kCal.directionalScored1m + kCal.directionalScored5m) > 0
                         ? QuantTheme.positive
                         : QuantTheme.warning,
                   ),

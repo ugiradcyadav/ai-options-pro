@@ -29,6 +29,7 @@ class BacktestScreen extends StatefulWidget {
 
 class _BacktestScreenState extends State<BacktestScreen> {
   String _curveMode = 'Equity';
+  bool _priceActionVwapMode = true;
   bool _running = false;
   bool _trainingMl = false;
   BacktestReport? _report;
@@ -55,7 +56,7 @@ class _BacktestScreenState extends State<BacktestScreen> {
     setState(() => _running = true);
     final idx = widget.appState.selectedIndex;
     final bars = await ForeverDatabase.instance
-        .getRecentBars(indexName: idx.label, limit: 800);
+        .getRecentBars(indexName: idx.label, limit: 12000);
     final lotSize = InstrumentMasterService.instance.getLotSizeForIndex(idx) ?? 0;
     final cap = MarketDataEngine.instance.availableTradingCapital ?? 0.0;
     final simCap = cap > 0 ? cap : 50000.0;
@@ -67,6 +68,7 @@ class _BacktestScreenState extends State<BacktestScreen> {
       startingCapital: simCap,
       lotSize: lotSize,
       outOfSampleOnly: true,
+      priceActionVwapMode: _priceActionVwapMode,
     );
     final threeWay = BacktestEngine.runThreeWayHoldout(
       index: idx,
@@ -74,6 +76,7 @@ class _BacktestScreenState extends State<BacktestScreen> {
       riskConfig: widget.appState.riskConfig,
       startingCapital: simCap,
       lotSize: lotSize,
+      priceActionVwapMode: _priceActionVwapMode,
     );
     final stress = BacktestEngine.runFrictionStressTest(
       index: idx,
@@ -82,6 +85,7 @@ class _BacktestScreenState extends State<BacktestScreen> {
       startingCapital: simCap,
       lotSize: lotSize,
       outOfSampleOnly: true,
+      priceActionVwapMode: _priceActionVwapMode,
     );
     final qs = QuantStatsEngine.computeFromTradeLogs(
       tradeLogs: rep.tradeLogs,
@@ -204,8 +208,52 @@ class _BacktestScreenState extends State<BacktestScreen> {
                 }).toList(),
               ),
               const SizedBox(height: 8),
+              Row(
+                children: [
+                  Expanded(
+                    child: ChoiceChip(
+                      label: Text('VWAP+EMA (Backfill)',
+                          style: QuantTheme.mono(
+                              size: 9.5,
+                              color: _priceActionVwapMode
+                                  ? Colors.white
+                                  : QuantTheme.textPrimary,
+                              weight: FontWeight.w800)),
+                      selected: _priceActionVwapMode,
+                      selectedColor: QuantTheme.headerNavy,
+                      onSelected: _running
+                          ? null
+                          : (_) {
+                              setState(() => _priceActionVwapMode = true);
+                              _executeBacktest();
+                            },
+                    ),
+                  ),
+                  const SizedBox(width: 6),
+                  Expanded(
+                    child: ChoiceChip(
+                      label: Text('Strict OI Chain',
+                          style: QuantTheme.mono(
+                              size: 9.5,
+                              color: !_priceActionVwapMode
+                                  ? Colors.white
+                                  : QuantTheme.textPrimary,
+                              weight: FontWeight.w800)),
+                      selected: !_priceActionVwapMode,
+                      selectedColor: QuantTheme.headerNavy,
+                      onSelected: _running
+                          ? null
+                          : (_) {
+                              setState(() => _priceActionVwapMode = false);
+                              _executeBacktest();
+                            },
+                    ),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 6),
               Text(
-                'Per-Contract Timeline • Isolated State • Target +${settings.targetPct}% / SL -${settings.stopLossPct}% / Hold ${settings.timeExitMinutes}m',
+                '${_priceActionVwapMode ? "VWAP+6/9 EMA Replay (Works on Backfilled History)" : "Strict Live OI+Chain Replay"} • Target +${settings.targetPct}% / SL -${settings.stopLossPct}% / Hold ${settings.timeExitMinutes}m',
                 style: QuantTheme.label(size: 9.5),
               ),
             ],
@@ -240,9 +288,9 @@ class _BacktestScreenState extends State<BacktestScreen> {
                   mainAxisAlignment: MainAxisAlignment.spaceBetween,
                   children: [
                     QuantMetricCell(
-                      label: 'OOS ACC',
-                      value: '${mlRep.oosAccuracyPct.toStringAsFixed(1)}%',
-                      valueColor: mlRep.oosAccuracyPct >= 55
+                      label: 'BAL ACC',
+                      value: '${(mlRep.oosBalancedAccPct > 0 ? mlRep.oosBalancedAccPct : mlRep.oosAccuracyPct).toStringAsFixed(1)}%',
+                      valueColor: (mlRep.oosBalancedAccPct > 0 ? mlRep.oosBalancedAccPct : mlRep.oosAccuracyPct) >= 55
                           ? QuantTheme.positive
                           : QuantTheme.warning,
                     ),

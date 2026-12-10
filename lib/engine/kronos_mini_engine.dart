@@ -133,6 +133,11 @@ class KronosCalibrationParams {
   final int scored5m;
   final double hitRate1mPct;
   final double hitRate5mPct;
+  final int directionalScored1m;
+  final int directionalScored5m;
+  final int neutralScoredCount;
+  final double directionalHitRate1mPct;
+  final double directionalHitRate5mPct;
   final double avgBrierScore;
   final double avgAbsErrorPts;
   final int lastRecalibratedMs;
@@ -146,6 +151,11 @@ class KronosCalibrationParams {
     this.scored5m = 0,
     this.hitRate1mPct = 0.0,
     this.hitRate5mPct = 0.0,
+    this.directionalScored1m = 0,
+    this.directionalScored5m = 0,
+    this.neutralScoredCount = 0,
+    this.directionalHitRate1mPct = 0.0,
+    this.directionalHitRate5mPct = 0.0,
     this.avgBrierScore = 0.25,
     this.avgAbsErrorPts = 0.0,
     this.lastRecalibratedMs = 0,
@@ -163,6 +173,11 @@ class KronosCalibrationParams {
         'scored5m': scored5m,
         'hitRate1mPct': hitRate1mPct,
         'hitRate5mPct': hitRate5mPct,
+        'directionalScored1m': directionalScored1m,
+        'directionalScored5m': directionalScored5m,
+        'neutralScoredCount': neutralScoredCount,
+        'directionalHitRate1mPct': directionalHitRate1mPct,
+        'directionalHitRate5mPct': directionalHitRate5mPct,
         'avgBrierScore': avgBrierScore,
         'avgAbsErrorPts': avgAbsErrorPts,
         'lastRecalibratedMs': lastRecalibratedMs,
@@ -186,6 +201,11 @@ class KronosCalibrationParams {
       scored5m: (m['scored5m'] as num?)?.toInt() ?? 0,
       hitRate1mPct: (m['hitRate1mPct'] as num?)?.toDouble() ?? 0.0,
       hitRate5mPct: (m['hitRate5mPct'] as num?)?.toDouble() ?? 0.0,
+      directionalScored1m: (m['directionalScored1m'] as num?)?.toInt() ?? 0,
+      directionalScored5m: (m['directionalScored5m'] as num?)?.toInt() ?? 0,
+      neutralScoredCount: (m['neutralScoredCount'] as num?)?.toInt() ?? 0,
+      directionalHitRate1mPct: (m['directionalHitRate1mPct'] as num?)?.toDouble() ?? 0.0,
+      directionalHitRate5mPct: (m['directionalHitRate5mPct'] as num?)?.toDouble() ?? 0.0,
       avgBrierScore: (m['avgBrierScore'] as num?)?.toDouble() ?? 0.25,
       avgAbsErrorPts: (m['avgAbsErrorPts'] as num?)?.toDouble() ?? 0.0,
       lastRecalibratedMs: (m['lastRecalibratedMs'] as num?)?.toInt() ?? 0,
@@ -389,34 +409,55 @@ class KronosMiniEngine {
     if (scored.isEmpty) return const KronosCalibrationParams();
 
     int n1m = 0, hits1m = 0, n5m = 0, hits5m = 0;
+    int dir1m = 0, dirHits1m = 0, dir5m = 0, dirHits5m = 0, neutralCnt = 0;
     double brierSum = 0.0;
     double errSum = 0.0;
     final regHits = <String, int>{};
     final regTotals = <String, int>{};
+    final directionalOnly = <KronosScoredRecord>[];
 
     for (final s in scored) {
       brierSum += s.brierScore;
       errSum += s.absErrorPts;
+      final isDir = s.predDirection == 'BULLISH_BIAS' ||
+          s.predDirection == 'BEARISH_BIAS';
+      if (isDir) {
+        directionalOnly.add(s);
+      } else {
+        neutralCnt++;
+      }
       if (s.timeframe == '5m') {
         n5m++;
         if (s.hit) hits5m++;
+        if (isDir) {
+          dir5m++;
+          if (s.hit) dirHits5m++;
+        }
       } else {
         n1m++;
         if (s.hit) hits1m++;
+        if (isDir) {
+          dir1m++;
+          if (s.hit) dirHits1m++;
+        }
       }
-      regTotals[s.regimeTag] = (regTotals[s.regimeTag] ?? 0) + 1;
-      if (s.hit) regHits[s.regimeTag] = (regHits[s.regimeTag] ?? 0) + 1;
+      // Regime trust weights learn strictly from directional calls when available (no NEUTRAL inflation)
+      if (isDir) {
+        regTotals[s.regimeTag] = (regTotals[s.regimeTag] ?? 0) + 1;
+        if (s.hit) regHits[s.regimeTag] = (regHits[s.regimeTag] ?? 0) + 1;
+      }
     }
 
-    // Fit 1D logistic (Platt) calibration via lightweight gradient descent on log-loss
+    // Fit 1D logistic (Platt) calibration strictly on directional calls (no flat NEUTRAL bias)
+    final plattSet = directionalOnly.length >= 8 ? directionalOnly : scored;
     double a = 1.0;
     double b = 0.0;
-    if (scored.length >= 8) {
+    if (plattSet.length >= 8) {
       const double lr = 0.08;
       for (int iter = 0; iter < 40; iter++) {
         double gradA = 0.0;
         double gradB = 0.0;
-        for (final s in scored) {
+        for (final s in plattSet) {
           final pRaw = (s.rawConfidence / 100.0).clamp(0.50, 0.96).toDouble();
           final x = math.log(pRaw / math.max(1e-6, 1.0 - pRaw));
           final y = s.hit ? 1.0 : 0.0;
@@ -425,8 +466,8 @@ class KronosMiniEngine {
           gradA += diff * x;
           gradB += diff;
         }
-        a = (a - lr * (gradA / scored.length + 0.02 * (a - 1.0))).clamp(0.35, 2.5).toDouble();
-        b = (b - lr * (gradB / scored.length + 0.02 * b)).clamp(-1.5, 1.5).toDouble();
+        a = (a - lr * (gradA / plattSet.length + 0.02 * (a - 1.0))).clamp(0.35, 2.5).toDouble();
+        b = (b - lr * (gradB / plattSet.length + 0.02 * b)).clamp(-1.5, 1.5).toDouble();
       }
     }
 
@@ -448,6 +489,11 @@ class KronosMiniEngine {
       scored5m: n5m,
       hitRate1mPct: n1m > 0 ? double.parse(((hits1m / n1m) * 100.0).toStringAsFixed(1)) : 0.0,
       hitRate5mPct: n5m > 0 ? double.parse(((hits5m / n5m) * 100.0).toStringAsFixed(1)) : 0.0,
+      directionalScored1m: dir1m,
+      directionalScored5m: dir5m,
+      neutralScoredCount: neutralCnt,
+      directionalHitRate1mPct: dir1m > 0 ? double.parse(((dirHits1m / dir1m) * 100.0).toStringAsFixed(1)) : 0.0,
+      directionalHitRate5mPct: dir5m > 0 ? double.parse(((dirHits5m / dir5m) * 100.0).toStringAsFixed(1)) : 0.0,
       avgBrierScore: double.parse((brierSum / scored.length).toStringAsFixed(4)),
       avgAbsErrorPts: double.parse((errSum / scored.length).toStringAsFixed(2)),
       lastRecalibratedMs: nowMs ?? DateTime.now().millisecondsSinceEpoch,

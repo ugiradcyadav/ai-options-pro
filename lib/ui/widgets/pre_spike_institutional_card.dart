@@ -54,9 +54,9 @@ class PreSpikeInstitutionalCard extends StatelessWidget {
                         ),
                       ),
                       QuantBadge(
-                        text: cal.totalScored > 0
-                            ? '1m ${cal.hitRate1mPct.toStringAsFixed(0)}% | 5m ${cal.hitRate5mPct.toStringAsFixed(0)}%'
-                            : 'SCORING LIVE',
+                        text: (cal.directionalScored1m + cal.directionalScored5m) > 0
+                            ? 'DIR 1m ${cal.directionalScored1m > 0 ? "${cal.directionalHitRate1mPct.toStringAsFixed(0)}%" : "--"} | 5m ${cal.directionalScored5m > 0 ? "${cal.directionalHitRate5mPct.toStringAsFixed(0)}%" : "--"}'
+                            : 'DIR SCORING (${cal.totalScored})',
                         color: QuantTheme.headerNavy,
                       ),
                     ],

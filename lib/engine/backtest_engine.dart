@@ -115,10 +115,11 @@ class BacktestEngine {
     double? availableCapital,
     bool outOfSampleOnly = true,
     double frictionMultiplier = 1.0,
+    bool priceActionVwapMode = true,
   }) async {
     final optBars = await ForeverDatabase.instance.getRecentBars(
       indexName: index.label,
-      limit: 800,
+      limit: 12000,
     );
     final lotSize = InstrumentMasterService.instance.getLotSizeForIndex(index) ?? 0;
     return runRealisticBacktest(
@@ -129,6 +130,7 @@ class BacktestEngine {
       lotSize: lotSize,
       outOfSampleOnly: outOfSampleOnly,
       frictionMultiplier: frictionMultiplier,
+      priceActionVwapMode: priceActionVwapMode,
     );
   }
 
@@ -140,6 +142,7 @@ class BacktestEngine {
     required double startingCapital,
     required int lotSize,
     StrategySettings? settingsOverride,
+    bool priceActionVwapMode = false,
   }) {
     final allBars = bars.map((e) => e as OneMinEnrichedBar).toList();
     final uniqueTs = allBars
@@ -184,6 +187,7 @@ class BacktestEngine {
       outOfSampleOnly: false,
       startIdxOverride: 4,
       endIdxOverride: tEnd,
+      priceActionVwapMode: priceActionVwapMode,
     );
     final oosRep = runRealisticBacktest(
       index: index,
@@ -195,6 +199,7 @@ class BacktestEngine {
       outOfSampleOnly: false,
       startIdxOverride: oosStart,
       endIdxOverride: oosEnd,
+      priceActionVwapMode: priceActionVwapMode,
     );
     final holdRep = runRealisticBacktest(
       index: index,
@@ -206,6 +211,7 @@ class BacktestEngine {
       outOfSampleOnly: false,
       startIdxOverride: holdStart,
       endIdxOverride: uniqueTs.length - 2,
+      priceActionVwapMode: priceActionVwapMode,
     );
 
     return ThreeWayBacktestReport(
@@ -226,6 +232,7 @@ class BacktestEngine {
     required int lotSize,
     StrategySettings? settingsOverride,
     bool outOfSampleOnly = true,
+    bool priceActionVwapMode = false,
   }) {
     final specs = [
       (1.0, '1.0x Baseline'),
@@ -242,6 +249,7 @@ class BacktestEngine {
         settingsOverride: settingsOverride,
         outOfSampleOnly: outOfSampleOnly,
         frictionMultiplier: sp.$1,
+        priceActionVwapMode: priceActionVwapMode,
       );
       return FrictionStressRow(
         multiplier: sp.$1,
@@ -254,6 +262,157 @@ class BacktestEngine {
         maxDrawdownInr: r.maxDrawdown,
       );
     }).toList();
+  }
+
+  /// Pure Option-Buyer Session VWAP + 6/9 EMA Price-Action entry evaluator for backfilled
+  /// 1m history (where Angel One historical API does not supply historical OI).
+  static AiSignal _evaluatePriceActionVwapEntry({
+    required UnderlyingIndex index,
+    required String expiry,
+    required double spot,
+    required List<StrikeRowSnapshot> chainRows,
+    required List<OneMinEnrichedBar> causalSpots,
+    required double availableCapital,
+    required RiskConfig riskConfig,
+    required double todayNetRealizedPnlIst,
+    required StrategySettings settings,
+    required int tsMs,
+  }) {
+    AiSignal noTrade(String note) => AiSignal(
+          timestampMs: tsMs,
+          index: index,
+          expiry: expiry,
+          strike: 0,
+          action: SignalAction.noTrade,
+          confidencePct: 0.0,
+          htfOiReason: note,
+          reasons: [note],
+          entryPremium: 0.0,
+          stopLossPremium: 0.0,
+          targetPremium: 0.0,
+          lotSize: 0,
+          quantity: 0,
+          requiredCapital: 0.0,
+          availableCapital: availableCapital,
+          strategyPassed: false,
+          riskWithinLimits: false,
+          riskNote: note,
+          modelVersion: 'VWAP-EMA-Backfill-v1',
+        );
+
+    if (chainRows.isEmpty || spot <= 0 || MtfStrategyEngine.isPastEntryCutoffIst(tsMs)) {
+      return noTrade('Cutoff or empty chain');
+    }
+
+    double spotMom = 0.0;
+    if (causalSpots.length >= 4) {
+      final ref = causalSpots[causalSpots.length - 4].close;
+      if (ref > 0) spotMom = (causalSpots.last.close - ref) / ref;
+    }
+
+    // Score candidate ATM / near-ATM CE & PE contracts strictly on Session VWAP + 6/9 EMA + Buyer Delta
+    StrikeRowSnapshot? bestRow;
+    bool bestIsCall = true;
+    double bestEdge = -999.0;
+    OptionVwapEmaSnapshot? bestVwap;
+
+    for (final r in chainRows) {
+      if (r.offset.abs() > 1) continue;
+      if (r.ceSecurityId.isNotEmpty && r.ceLtp >= 5.0) {
+        final dAbs = r.ceDelta.abs();
+        final deltaOk = dAbs == 0.0 || (dAbs >= 0.35 && dAbs <= 0.72);
+        if (deltaOk && spotMom >= 0.00015) {
+          final vs = OptionVwapEmaEngine.instance
+              .evaluate(r.ceSecurityId, ltp: r.ceLtp, nowMs: tsMs);
+          if (vs.hasData && vs.isValidEntry && vs.sessionVwap > 0) {
+            final edge = ((r.ceLtp - vs.sessionVwap) / vs.sessionVwap) +
+                (vs.isFreshCrossover ? 0.04 : 0.0);
+            if (edge > bestEdge) {
+              bestEdge = edge;
+              bestRow = r;
+              bestIsCall = true;
+              bestVwap = vs;
+            }
+          }
+        }
+      }
+      if (r.peSecurityId.isNotEmpty && r.peLtp >= 5.0) {
+        final dAbs = r.peDelta.abs();
+        final deltaOk = dAbs == 0.0 || (dAbs >= 0.35 && dAbs <= 0.72);
+        if (deltaOk && spotMom <= -0.00015) {
+          final vs = OptionVwapEmaEngine.instance
+              .evaluate(r.peSecurityId, ltp: r.peLtp, nowMs: tsMs);
+          if (vs.hasData && vs.isValidEntry && vs.sessionVwap > 0) {
+            final edge = ((r.peLtp - vs.sessionVwap) / vs.sessionVwap) +
+                (vs.isFreshCrossover ? 0.04 : 0.0);
+            if (edge > bestEdge) {
+              bestEdge = edge;
+              bestRow = r;
+              bestIsCall = false;
+              bestVwap = vs;
+            }
+          }
+        }
+      }
+    }
+
+    if (bestRow == null || bestVwap == null || bestRow.lotSize <= 0) {
+      return noTrade('No VWAP+6/9 EMA breakout');
+    }
+
+    final secId = bestIsCall ? bestRow.ceSecurityId : bestRow.peSecurityId;
+    final sym = bestIsCall ? bestRow.ceTradingSymbol : bestRow.peTradingSymbol;
+    final entryPrem = bestIsCall ? bestRow.ceLtp : bestRow.peLtp;
+    final targetPrem =
+        entryPrem * (1.0 + settings.targetPctForIndex(index) / 100.0);
+    final slPrem =
+        math.max(0.50, entryPrem * (1.0 - settings.stopLossPctForIndex(index) / 100.0));
+
+    final qty = RiskEngine.computeOptimalBuyerQuantity(
+      winProbability: 0.55,
+      entryPremium: entryPrem,
+      stopLossPremium: slPrem,
+      targetPremium: targetPrem,
+      lotSize: bestRow.lotSize,
+      availableCapital: availableCapital,
+      config: riskConfig,
+      useModelProbability: false,
+    );
+    if (qty <= 0) return noTrade('Capital/Risk size 0');
+
+    final rawSig = AiSignal(
+      timestampMs: tsMs,
+      index: index,
+      expiry: expiry,
+      securityId: secId,
+      tradingSymbol: sym,
+      strike: bestRow.strike,
+      action: bestIsCall ? SignalAction.buyCe : SignalAction.buyPe,
+      confidencePct: bestVwap.isFreshCrossover ? 68.0 : 58.0,
+      htfOiReason: 'VWAP+6/9 EMA Backfill Replay (${bestVwap.crossoverLabel})',
+      reasons: [bestVwap.summaryLine],
+      entryPremium: entryPrem,
+      stopLossPremium: slPrem,
+      targetPremium: targetPrem,
+      lotSize: bestRow.lotSize,
+      quantity: qty,
+      requiredCapital: entryPrem * qty,
+      availableCapital: availableCapital,
+      strategyPassed: true,
+      riskWithinLimits: false,
+      riskNote: 'Pending Risk Gate',
+      modelVersion: 'VWAP-EMA-Backfill-v1',
+    );
+
+    return RiskEngine.validateAndEnforceRisk(
+      rawSignal: rawSig,
+      config: riskConfig,
+      openPositionsCount: 0,
+      todayNetRealizedPnlIst: todayNetRealizedPnlIst,
+      openPositionsRiskInr: 0.0,
+      availableCapital: availableCapital,
+      enforceEvGate: false,
+    );
   }
 
   /// C1 + C2 + C3 Fixed Backtester:
@@ -271,6 +430,7 @@ class BacktestEngine {
     double frictionMultiplier = 1.0,
     int? startIdxOverride,
     int? endIdxOverride,
+    bool priceActionVwapMode = false,
   }) {
     final settings = settingsOverride ?? StrategySettingsEngine.instance.current;
     final allBars = bars.map((e) => e as OneMinEnrichedBar).toList()
@@ -435,21 +595,34 @@ class BacktestEngine {
       final causalSpots =
           spotBars.where((s) => s.timestampMs <= ts).toList();
 
-      final sig = MtfStrategyEngine.evaluateEntry(
-        index: index,
-        expiry: expiryAtTs,
-        spot: spotAtTs,
-        dataHealth: DataHealthStatus.live,
-        chainRows: chainRows,
-        recentSpotBars: causalSpots,
-        availableCapital: currentEquity,
-        riskConfig: riskConfig,
-        openPositionsCount: 0,
-        todayNetRealizedPnlIst: todayNetRealizedPnlIst,
-        openPositionsRiskInr: 0.0,
-        settingsOverride: settings,
-        timestampMsOverride: ts,
-      );
+      final sig = priceActionVwapMode
+          ? _evaluatePriceActionVwapEntry(
+              index: index,
+              expiry: expiryAtTs,
+              spot: spotAtTs,
+              chainRows: chainRows,
+              causalSpots: causalSpots,
+              availableCapital: currentEquity,
+              riskConfig: riskConfig,
+              todayNetRealizedPnlIst: todayNetRealizedPnlIst,
+              settings: settings,
+              tsMs: ts,
+            )
+          : MtfStrategyEngine.evaluateEntry(
+              index: index,
+              expiry: expiryAtTs,
+              spot: spotAtTs,
+              dataHealth: DataHealthStatus.live,
+              chainRows: chainRows,
+              recentSpotBars: causalSpots,
+              availableCapital: currentEquity,
+              riskConfig: riskConfig,
+              openPositionsCount: 0,
+              todayNetRealizedPnlIst: todayNetRealizedPnlIst,
+              openPositionsRiskInr: 0.0,
+              settingsOverride: settings,
+              timestampMsOverride: ts,
+            );
 
       if (sig.action == SignalAction.noTrade || !sig.riskWithinLimits) {
         if (sig.strategyPassed && !sig.riskWithinLimits) {
@@ -576,7 +749,7 @@ class BacktestEngine {
     final expPerTrade = totalTrades > 0 ? (netPnlSum / totalTrades) : 0.0;
 
     return BacktestReport(
-      strategyName: 'Sadhu Per-Contract OOS (${frictionMultiplier}x Cost)',
+      strategyName: '${priceActionVwapMode ? "VWAP+6/9 EMA Backfill" : "Strict Chain+OI"} OOS (${frictionMultiplier}x Cost)',
       indexName: index.label,
       htfConfirmation: dq.summary,
       totalTrades: totalTrades,

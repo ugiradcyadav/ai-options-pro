@@ -605,7 +605,7 @@ class AppState extends ChangeNotifier {
   Future<SadhuMlTrainingReport> trainSadhuMlFromRealBars() async {
     final raw = await ForeverDatabase.instance.getRecentBars(
       indexName: selectedIndex.label,
-      limit: 1200,
+      limit: 25000,
     );
     final byContract = <String, List<OneMinEnrichedBar>>{};
     for (final b in raw) {
@@ -613,8 +613,7 @@ class AppState extends ChangeNotifier {
       byContract.putIfAbsent(b.contractId, () => []).add(b);
     }
 
-    final features = <List<double>>[];
-    final labels = <int>[];
+    final samples = <({int ts, List<double> feat, int label})>[];
     const horizon = 5;
 
     for (final list in byContract.values) {
@@ -655,18 +654,26 @@ class AppState extends ChangeNotifier {
           }
         }
 
-        features.add([
-          optRet,
-          spotRet,
-          obi,
-          oiChgRatio,
-          ivNorm,
-          absDelta,
-          spreadNorm,
-        ]);
-        labels.add(label);
+        samples.add((
+          ts: cur.timestampMs,
+          feat: [
+            optRet,
+            spotRet,
+            obi,
+            oiChgRatio,
+            ivNorm,
+            absDelta,
+            spreadNorm,
+          ],
+          label: label,
+        ));
       }
     }
+
+    // Strict chronological ordering across all contracts before purged train/cal/OOS split
+    samples.sort((a, b) => a.ts.compareTo(b.ts));
+    final features = samples.map((s) => s.feat).toList();
+    final labels = samples.map((s) => s.label).toList();
 
     sadhuMlReport = SadhuMlEngine.instance.trainOnRealDataset(
       features: features,

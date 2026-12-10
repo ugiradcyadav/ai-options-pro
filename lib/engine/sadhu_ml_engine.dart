@@ -60,6 +60,10 @@ class SadhuMlTrainingReport {
   final int calSamples;
   final int oosSamples;
   final double oosAccuracyPct;
+  final double oosBalancedAccPct;
+  final double oosPrecisionPct;
+  final double oosRecallPct;
+  final double positiveRatePct;
   final double oosBrierScore;
   final int stumpCount;
   final String trainedAtIso;
@@ -71,6 +75,10 @@ class SadhuMlTrainingReport {
     required this.calSamples,
     required this.oosSamples,
     required this.oosAccuracyPct,
+    this.oosBalancedAccPct = 0.0,
+    this.oosPrecisionPct = 0.0,
+    this.oosRecallPct = 0.0,
+    this.positiveRatePct = 0.0,
     required this.oosBrierScore,
     required this.stumpCount,
     required this.trainedAtIso,
@@ -83,6 +91,10 @@ class SadhuMlTrainingReport {
     calSamples: 0,
     oosSamples: 0,
     oosAccuracyPct: 0.0,
+    oosBalancedAccPct: 0.0,
+    oosPrecisionPct: 0.0,
+    oosRecallPct: 0.0,
+    positiveRatePct: 0.0,
     oosBrierScore: 0.25,
     stumpCount: 0,
     trainedAtIso: '',
@@ -90,7 +102,8 @@ class SadhuMlTrainingReport {
   );
 }
 
-/// Sadhu AI Trainable ML Engine: Boosted Decision Stumps + Purged Embargo Split + Platt Calibration
+/// Sadhu AI Trainable ML Engine:
+/// Class-Balanced Boosted Decision Stumps + Purged Embargo Split + Platt Calibration
 class SadhuMlEngine {
   static final SadhuMlEngine instance = SadhuMlEngine._();
   SadhuMlEngine._();
@@ -135,11 +148,11 @@ class SadhuMlEngine {
       calibratedProb: prob,
       rawMargin: margin,
       statusNote:
-          'Sadhu ML (${_stumps.length} stumps • Brier ${lastReport.oosBrierScore.toStringAsFixed(3)})',
+          'Sadhu ML (${_stumps.length} stumps • BalAcc ${lastReport.oosBalancedAccPct.toStringAsFixed(1)}% • Brier ${lastReport.oosBrierScore.toStringAsFixed(3)})',
     );
   }
 
-  /// Trains boosted stumps chronologically with purged embargo + Platt calibration
+  /// Trains class-balanced boosted stumps chronologically with purged embargo + Platt calibration.
   SadhuMlTrainingReport trainOnRealDataset({
     required List<List<double>> features,
     required List<int> labels, // 1 = positive target hit, 0 = otherwise
@@ -180,7 +193,22 @@ class SadhuMlEngine {
     final yOos = labels.sublist(oosStart, n);
 
     final numFeat = xTrain.first.length;
+
+    // Inverse-frequency balanced class weights so minority positive spikes get 50% total weight
+    int posTrain = 0;
+    for (final y in yTrain) {
+      if (y == 1) posTrain++;
+    }
+    final negTrain = yTrain.length - posTrain;
     final sampleW = List<double>.filled(xTrain.length, 1.0 / xTrain.length);
+    if (posTrain > 0 && negTrain > 0) {
+      final wPos = 0.50 / posTrain;
+      final wNeg = 0.50 / negTrain;
+      for (int i = 0; i < yTrain.length; i++) {
+        sampleW[i] = yTrain[i] == 1 ? wPos : wNeg;
+      }
+    }
+
     final learned = <BoostedStump>[];
 
     for (int round = 0; round < maxRounds; round++) {
@@ -191,7 +219,6 @@ class SadhuMlEngine {
 
       for (int f = 0; f < numFeat; f++) {
         final colVals = xTrain.map((r) => r[f]).toList()..sort();
-        // Evaluate quantile candidate thresholds for fast on-device training
         for (int q = 1; q <= 9; q++) {
           final idx = ((colVals.length - 1) * (q / 10.0)).round();
           final thr = colVals[idx];
@@ -227,7 +254,8 @@ class SadhuMlEngine {
       double wSum = 0.0;
       for (int i = 0; i < xTrain.length; i++) {
         final ySigned = yTrain[i] == 1 ? 1.0 : -1.0;
-        final predSigned = ((xTrain[i][bestFeat] >= bestThresh ? 1 : -1) * bestPol).toDouble();
+        final predSigned =
+            ((xTrain[i][bestFeat] >= bestThresh ? 1 : -1) * bestPol).toDouble();
         sampleW[i] *= math.exp(-alpha * ySigned * predSigned);
         wSum += sampleW[i];
       }
@@ -264,18 +292,41 @@ class SadhuMlEngine {
     _plattA = a.clamp(0.1, 5.0).toDouble();
     _plattB = b.clamp(-3.0, 3.0).toDouble();
 
-    // Unclamped OOS Evaluation (Accuracy + Brier Score)
-    int correct = 0;
+    // Unclamped OOS Evaluation: Raw Acc + Balanced Acc + Precision + Recall + Brier
+    int tp = 0, tn = 0, fp = 0, fn = 0;
     double brierSum = 0.0;
     for (int i = 0; i < xOos.length; i++) {
-      final p = _sigmoid(_plattA * _rawScore(xOos[i]) + _plattB);
+      final rawM = _rawScore(xOos[i]);
+      final p = _sigmoid(_plattA * rawM + _plattB);
       final pred = p >= 0.5 ? 1 : 0;
-      if (pred == yOos[i]) correct++;
-      final d = p - yOos[i].toDouble();
+      final actual = yOos[i];
+      if (pred == 1 && actual == 1) {
+        tp++;
+      } else if (pred == 0 && actual == 0) {
+        tn++;
+      } else if (pred == 1 && actual == 0) {
+        fp++;
+      } else {
+        fn++;
+      }
+      final d = p - actual.toDouble();
       brierSum += d * d;
     }
 
-    final accPct = (correct / xOos.length) * 100.0;
+    final accPct = ((tp + tn) / xOos.length) * 100.0;
+    final tpr = (tp + fn) > 0 ? (tp / (tp + fn)) : 0.0;
+    final tnr = (tn + fp) > 0 ? (tn / (tn + fp)) : 0.0;
+    final balAccPct = ((tp + fn) > 0 && (tn + fp) > 0)
+        ? (0.5 * (tpr + tnr) * 100.0)
+        : accPct;
+    final precPct = (tp + fp) > 0 ? ((tp / (tp + fp)) * 100.0) : 0.0;
+    final recPct = (tp + fn) > 0 ? (tpr * 100.0) : 0.0;
+
+    int totalPosAll = 0;
+    for (int i = 0; i < n; i++) {
+      if (labels[i] == 1) totalPosAll++;
+    }
+    final posRatePct = (totalPosAll / n) * 100.0;
     final brier = brierSum / xOos.length;
     final nowIso = DateTime.now().toUtc().toIso8601String();
 
@@ -284,12 +335,16 @@ class SadhuMlEngine {
       trainSamples: xTrain.length,
       calSamples: xCal.length,
       oosSamples: xOos.length,
-      oosAccuracyPct: accPct,
-      oosBrierScore: brier,
+      oosAccuracyPct: double.parse(accPct.toStringAsFixed(1)),
+      oosBalancedAccPct: double.parse(balAccPct.toStringAsFixed(1)),
+      oosPrecisionPct: double.parse(precPct.toStringAsFixed(1)),
+      oosRecallPct: double.parse(recPct.toStringAsFixed(1)),
+      positiveRatePct: double.parse(posRatePct.toStringAsFixed(1)),
+      oosBrierScore: double.parse(brier.toStringAsFixed(4)),
       stumpCount: _stumps.length,
       trainedAtIso: nowIso,
       note:
-          'Trained ${_stumps.length} stumps | OOS ${accPct.toStringAsFixed(1)}% | Brier ${brier.toStringAsFixed(3)}',
+          'Balanced ${_stumps.length} stumps | BalAcc ${balAccPct.toStringAsFixed(1)}% (Raw ${accPct.toStringAsFixed(1)}%) | Pos ${posRatePct.toStringAsFixed(1)}% | Brier ${brier.toStringAsFixed(3)}',
     );
     return lastReport;
   }
@@ -303,6 +358,8 @@ class SadhuMlEngine {
           'trainSamples': lastReport.trainSamples,
           'trainedAtIso': lastReport.trainedAtIso,
           'stumpCount': _stumps.length,
+          'oosBalancedAccPct': lastReport.oosBalancedAccPct,
+          'positiveRatePct': lastReport.positiveRatePct,
           'precision': 'FP64',
         }),
         updatedAtMs: DateTime.now().millisecondsSinceEpoch,
@@ -319,13 +376,19 @@ class SadhuMlEngine {
         'plattB': _plattB,
         'stumps': _stumps.map((s) => s.toJson()).toList(),
         'oosAcc': lastReport.oosAccuracyPct,
+        'oosBalAcc': lastReport.oosBalancedAccPct,
+        'oosPrec': lastReport.oosPrecisionPct,
+        'oosRec': lastReport.oosRecallPct,
+        'posRate': lastReport.positiveRatePct,
         'brier': lastReport.oosBrierScore,
         'trainN': lastReport.trainSamples,
         'calN': lastReport.calSamples,
         'oosN': lastReport.oosSamples,
         'trainedAt': lastReport.trainedAtIso,
       }));
-    } catch (_err, _st) { AppErrorLogger.record('sadhu_ml_engine', _err, _st); }
+    } catch (_err, _st) {
+      AppErrorLogger.record('sadhu_ml_engine', _err, _st);
+    }
   }
 
   Future<bool> loadModelFromDisk() async {
@@ -342,6 +405,10 @@ class SadhuMlEngine {
       _plattA = ((m['plattA'] ?? 1.0) as num).toDouble();
       _plattB = ((m['plattB'] ?? 0.0) as num).toDouble();
       final acc = ((m['oosAcc'] ?? 0.0) as num).toDouble();
+      final balAcc = ((m['oosBalAcc'] ?? acc) as num).toDouble();
+      final prec = ((m['oosPrec'] ?? 0.0) as num).toDouble();
+      final rec = ((m['oosRec'] ?? 0.0) as num).toDouble();
+      final posRate = ((m['posRate'] ?? 0.0) as num).toDouble();
       final brier = ((m['brier'] ?? 0.25) as num).toDouble();
       lastReport = SadhuMlTrainingReport(
         trained: true,
@@ -349,13 +416,19 @@ class SadhuMlEngine {
         calSamples: ((m['calN'] ?? 0) as num).toInt(),
         oosSamples: ((m['oosN'] ?? 0) as num).toInt(),
         oosAccuracyPct: acc,
+        oosBalancedAccPct: balAcc,
+        oosPrecisionPct: prec,
+        oosRecallPct: rec,
+        positiveRatePct: posRate,
         oosBrierScore: brier,
         stumpCount: _stumps.length,
         trainedAtIso: (m['trainedAt'] ?? '').toString(),
-        note: 'Loaded Sadhu ML (${_stumps.length} stumps • Brier ${brier.toStringAsFixed(3)})',
+        note:
+            'Balanced ${_stumps.length} stumps | BalAcc ${balAcc.toStringAsFixed(1)}% (Raw ${acc.toStringAsFixed(1)}%) | Brier ${brier.toStringAsFixed(3)}',
       );
       return true;
-    } catch (_err, _st) { AppErrorLogger.record('sadhu_ml_engine', _err, _st); 
+    } catch (_err, _st) {
+      AppErrorLogger.record('sadhu_ml_engine', _err, _st);
       return false;
     }
   }

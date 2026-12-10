@@ -1809,4 +1809,172 @@ void main() {
       expect(shift.postureLabel, equals('ADDING BULLISH'));
     });
   });
+
+  group('Step 10: Precision Fixes (Kronos Directional-Only, Balanced Sadhu ML, VWAP+EMA Backtest)', () {
+    test('Kronos separates Directional-Only Hit-Rate from NEUTRAL predictions (zero inflation)', () {
+      final baseMs = DateTime.utc(2026, 12, 10, 4, 0).millisecondsSinceEpoch;
+      final scored = <KronosScoredRecord>[
+        // 10 flat NEUTRAL hits that used to inflate overall accuracy to ~90%
+        for (int i = 0; i < 10; i++)
+          KronosMiniEngine.scorePrediction(
+            predId: 'N_$i',
+            indexName: 'NIFTY 50',
+            timeframe: '1m',
+            candleTsMs: baseMs + i * 60000,
+            refClose: 25500.0,
+            predDirection: 'NEUTRAL',
+            predClose: 25500.0,
+            rawConfidence: 52.0,
+            calibratedConfidence: 52.0,
+            regimeTag: 'COMPRESSION',
+            actualClose: 25501.0,
+          ),
+        // 4 real directional calls: 3 hits, 1 miss => exact 75.0% directional hit-rate
+        for (int i = 0; i < 4; i++)
+          KronosMiniEngine.scorePrediction(
+            predId: 'D_$i',
+            indexName: 'NIFTY 50',
+            timeframe: '1m',
+            candleTsMs: baseMs + (20 + i) * 60000,
+            refClose: 25500.0,
+            predDirection: 'BULLISH_BIAS',
+            predClose: 25510.0,
+            rawConfidence: 76.0,
+            calibratedConfidence: 76.0,
+            regimeTag: 'EXPANSION_UP',
+            actualClose: i < 3 ? 25512.0 : 25488.0,
+          ),
+      ];
+      final cal = KronosMiniEngine.fitCalibrationFromScored(scored);
+      expect(cal.neutralScoredCount, equals(10));
+      expect(cal.directionalScored1m, equals(4));
+      expect(cal.directionalHitRate1mPct, closeTo(75.0, 0.1));
+      expect(cal.directionalHitRate1mPct, lessThan(cal.hitRate1mPct));
+    });
+
+    test('SadhuMlEngine uses class-balanced weights & reports true Balanced Accuracy on imbalanced data', () {
+      final feats = <List<double>>[];
+      final labels = <int>[];
+      // 90% negative, 10% positive (where positive correlates strongly with feature[0] > 0.08)
+      for (int i = 0; i < 100; i++) {
+        final isPos = (i % 10 == 0);
+        feats.add([
+          isPos ? 0.14 : -0.02,
+          isPos ? 0.005 : -0.001,
+          isPos ? 0.30 : -0.05,
+          0.0,
+          0.15,
+          0.52,
+          0.003,
+        ]);
+        labels.add(isPos ? 1 : 0);
+      }
+      final rep = SadhuMlEngine.instance.trainOnRealDataset(
+        features: feats,
+        labels: labels,
+      );
+      expect(rep.trained, isTrue);
+      expect(rep.positiveRatePct, closeTo(10.0, 0.5));
+      expect(rep.oosBalancedAccPct, greaterThan(60.0));
+    });
+
+    test('VWAP+EMA Price-Action Backtest Mode executes realistic trades on OI=0 backfilled bars', () {
+      final baseMs = DateTime.utc(2026, 12, 9, 3, 50).millisecondsSinceEpoch; // 09:20 IST
+      final bars = <OneMinEnrichedBar>[];
+      for (int i = 0; i < 45; i++) {
+        final ts = baseMs + i * 60000;
+        final spot = 25500.0 + i * 3.0;
+        bars.add(OneMinEnrichedBar(
+          timestampMs: ts,
+          contractId: 'SPOT_NIFTY',
+          indexName: 'NIFTY 50',
+          expiry: '2026-12-10',
+          strike: 0,
+          optionType: 'SPOT',
+          strikeOffset: 0,
+          underlyingSpot: spot,
+          open: spot - 1.5,
+          high: spot + 2.5,
+          low: spot - 2.0,
+          close: spot,
+          intervalVolume: 1500,
+          absoluteOi: 0,
+          delta: 1.0,
+          gamma: 0.0,
+          theta: 0.0,
+          vega: 0.0,
+        ));
+        // Backfilled CE bar with absoluteOi == 0 & oiChange15m == null (Angel historical API format!)
+        final cePx = i < 10 ? (100.0 - i * 0.4) : (96.0 + (i - 10) * 2.2);
+        bars.add(OneMinEnrichedBar(
+          timestampMs: ts,
+          contractId: 'CE_25500',
+          indexName: 'NIFTY 50',
+          expiry: '2026-12-10',
+          strike: 25500,
+          optionType: 'CE',
+          strikeOffset: 0,
+          underlyingSpot: spot,
+          open: cePx - 0.8,
+          high: cePx + 1.5,
+          low: cePx - 1.2,
+          close: cePx,
+          intervalVolume: 2200,
+          absoluteOi: 0,
+          iv: 14.5,
+          delta: 0.52,
+          gamma: 0.002,
+          theta: -12.0,
+          vega: 6.0,
+        ));
+        final pePx = i < 10 ? (100.0 + i * 0.3) : (103.0 - (i - 10) * 1.4).clamp(12.0, 200.0).toDouble();
+        bars.add(OneMinEnrichedBar(
+          timestampMs: ts,
+          contractId: 'PE_25500',
+          indexName: 'NIFTY 50',
+          expiry: '2026-12-10',
+          strike: 25500,
+          optionType: 'PE',
+          strikeOffset: 0,
+          underlyingSpot: spot,
+          open: pePx + 0.5,
+          high: pePx + 1.0,
+          low: pePx - 1.0,
+          close: pePx,
+          intervalVolume: 1800,
+          absoluteOi: 0,
+          iv: 14.8,
+          delta: -0.48,
+          gamma: 0.002,
+          theta: -12.0,
+          vega: 6.0,
+        ));
+      }
+
+      // 1) Strict OI mode returns 0 trades because backfilled bars have OI=0
+      final strictRep = BacktestEngine.runRealisticBacktest(
+        index: UnderlyingIndex.nifty50,
+        bars: bars,
+        riskConfig: const RiskConfig(),
+        startingCapital: 100000.0,
+        lotSize: 75,
+        outOfSampleOnly: false,
+        priceActionVwapMode: false,
+      );
+      expect(strictRep.totalTrades, equals(0));
+
+      // 2) VWAP+EMA Backfill mode executes real trades with full T12 charges on the same OI=0 history!
+      final paRep = BacktestEngine.runRealisticBacktest(
+        index: UnderlyingIndex.nifty50,
+        bars: bars,
+        riskConfig: const RiskConfig(),
+        startingCapital: 100000.0,
+        lotSize: 75,
+        outOfSampleOnly: false,
+        priceActionVwapMode: true,
+      );
+      expect(paRep.totalTrades, greaterThan(0));
+      expect(paRep.totalCharges, greaterThan(0.0));
+    });
+  });
 }
