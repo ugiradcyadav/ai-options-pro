@@ -10,6 +10,7 @@ import '../../engine/live_trade_bracket_manager.dart';
 import '../../engine/option_vwap_ema_engine.dart';
 import '../../engine/risk_engine.dart';
 import '../theme/quant_theme.dart';
+import 'option_premium_chart.dart';
 import 'trail_lock_dialog.dart';
 
 class QuickTradePopup {
@@ -59,6 +60,7 @@ class _QuickTradeSheet extends StatefulWidget {
 class _QuickTradeSheetState extends State<_QuickTradeSheet> {
   Timer? _refreshTimer;
   List<OneMinEnrichedBar> _spotBars = const [];
+  List<SessionOptionBar> _dbFallbackOptBars = const [];
 
   String _mode = 'PAPER'; // 'PAPER' | 'LIVE'
   String _side = 'BUY'; // 'BUY' | 'SELL'
@@ -122,6 +124,7 @@ class _QuickTradeSheetState extends State<_QuickTradeSheet> {
     ));
     unawaited(KronosMiniEngine.instance.probeNativeBundle());
     unawaited(_loadSpotBarsForKronos());
+    unawaited(_loadDbFallbackOptionBars());
 
     _refreshTimer = Timer.periodic(const Duration(milliseconds: 450), (_) {
       if (mounted) setState(() {});
@@ -133,6 +136,29 @@ class _QuickTradeSheetState extends State<_QuickTradeSheet> {
     final bars = await ForeverDatabase.instance
         .getRecentBars(indexName: widget.index.label, limit: 128);
     if (mounted) setState(() => _spotBars = bars);
+  }
+
+  Future<void> _loadDbFallbackOptionBars() async {
+    if (_token.isEmpty) return;
+    final bars = await ForeverDatabase.instance.getRecentBars(
+      indexName: widget.index.label,
+      contractId: _token,
+      limit: 180,
+    );
+    if (!mounted || bars.isEmpty) return;
+    bars.sort((a, b) => a.timestampMs.compareTo(b.timestampMs));
+    final conv = bars
+        .where((b) => b.close > 0)
+        .map((b) => SessionOptionBar(
+              minuteBucketMs: b.timestampMs,
+              open: b.open > 0 ? b.open : b.close,
+              high: b.high > 0 ? b.high : b.close,
+              low: b.low > 0 ? b.low : b.close,
+              close: b.close,
+              barVolume: math.max(1, b.intervalVolume),
+            ))
+        .toList();
+    if (mounted) setState(() => _dbFallbackOptBars = conv);
   }
 
   void dispose() {
@@ -534,6 +560,35 @@ class _QuickTradeSheetState extends State<_QuickTradeSheet> {
                   ],
                 ),
               ),
+              const SizedBox(height: 8),
+              Builder(builder: (_) {
+                final liveSessBars = OptionVwapEmaEngine.instance.getSessionBars(
+                  _token,
+                  liveLtp: ltp,
+                );
+                final chartBars = liveSessBars.isNotEmpty
+                    ? liveSessBars
+                    : _dbFallbackOptBars;
+                final fpList = PreSpikeInstitutionalEngine.instance
+                    .footprintsForContract(_token);
+                final slLineVal = _enableSl
+                    ? double.tryParse(_slCtrl.text.trim())
+                    : null;
+                final tpLineVal = _enableTp
+                    ? double.tryParse(_tpCtrl.text.trim())
+                    : null;
+                return OptionPremiumChart(
+                  symbolTitle: '${widget.index.dhanSymbol} ${r.strike} ${widget.isCall ? "CE" : "PE"}',
+                  bars1m: chartBars,
+                  liveLtp: ltp,
+                  liveExchangeAtp: OptionVwapEmaEngine.instance
+                      .getLiveExchangeAtp(_token),
+                  slLine: slLineVal,
+                  tpLine: tpLineVal,
+                  topFootprint: fpList.isNotEmpty ? fpList.first : null,
+                  chartHeight: 215,
+                );
+              }),
               const SizedBox(height: 10),
               // Mode (PAPER / LIVE ANGEL) & Side (BUY / SELL)
               Row(

@@ -419,4 +419,141 @@ class OptionVwapEmaEngine {
       summaryLine: summary,
     );
   }
+
+  /// Returns chronological 09:15 IST -> now 1m session bars for [token], updating the live forming bar with [liveLtp].
+  List<SessionOptionBar> getSessionBars(
+    String token, {
+    int? nowMs,
+    double? liveLtp,
+  }) {
+    if (token.isEmpty) return const [];
+    final ts = nowMs ?? DateTime.now().millisecondsSinceEpoch;
+    final st = _byToken[token];
+    if (st == null || st.istDate != _istDateOf(ts) || st.barsByBucket.isEmpty) {
+      return const [];
+    }
+    final sorted = st.barsByBucket.values.toList()
+      ..sort((a, b) => a.minuteBucketMs.compareTo(b.minuteBucketMs));
+    final copy = sorted
+        .map((b) => SessionOptionBar(
+              minuteBucketMs: b.minuteBucketMs,
+              open: b.open,
+              high: b.high,
+              low: b.low,
+              close: b.close,
+              barVolume: b.barVolume,
+              exchangeAtp: b.exchangeAtp,
+            ))
+        .toList();
+    if (liveLtp != null && liveLtp > 0 && copy.isNotEmpty) {
+      final last = copy.last;
+      if (liveLtp > last.high) last.high = liveLtp;
+      if (liveLtp < last.low) last.low = liveLtp;
+      last.close = liveLtp;
+    }
+    return copy;
+  }
+
+  double? getLiveExchangeAtp(String token, {int? nowMs}) {
+    final ts = nowMs ?? DateTime.now().millisecondsSinceEpoch;
+    final st = _byToken[token];
+    if (st == null || st.istDate != _istDateOf(ts)) return null;
+    return st.liveExchangeAtp;
+  }
+
+  /// Aggregates 1-minute option session bars into 1m, 3m, or 5m candles cleanly.
+  static List<SessionOptionBar> aggregateBars(
+    List<SessionOptionBar> bars1m,
+    int timeframeMinutes,
+  ) {
+    if (bars1m.isEmpty) return const [];
+    final tf = timeframeMinutes.clamp(1, 15).toInt();
+    if (tf == 1) return bars1m;
+
+    final stepMs = tf * 60000;
+    final byBucket = <int, List<SessionOptionBar>>{};
+    for (final b in bars1m) {
+      final bucket = (b.minuteBucketMs ~/ stepMs) * stepMs;
+      byBucket.putIfAbsent(bucket, () => <SessionOptionBar>[]).add(b);
+    }
+    final keys = byBucket.keys.toList()..sort();
+    final out = <SessionOptionBar>[];
+    for (final k in keys) {
+      final grp = byBucket[k]!;
+      double hi = grp.first.high;
+      double lo = grp.first.low;
+      int vol = 0;
+      for (final g in grp) {
+        if (g.high > hi) hi = g.high;
+        if (g.low < lo) lo = g.low;
+        vol += g.barVolume;
+      }
+      out.add(SessionOptionBar(
+        minuteBucketMs: k,
+        open: grp.first.open,
+        high: hi,
+        low: lo,
+        close: grp.last.close,
+        barVolume: math.max(1, vol),
+        exchangeAtp: grp.last.exchangeAtp,
+      ));
+    }
+    return out;
+  }
+
+  /// Computes per-bar Session VWAP, 6 EMA & 9 EMA series matching computeFromSessionBars 100%.
+  static ({List<double> vwap, List<double> ema6, List<double> ema9}) computeOverlaySeries({
+    required List<SessionOptionBar> bars,
+    double? liveLtp,
+    double? liveExchangeAtp,
+  }) {
+    if (bars.isEmpty) {
+      return (vwap: const <double>[], ema6: const <double>[], ema9: const <double>[]);
+    }
+    double cumPv = 0.0;
+    double cumVol = 0.0;
+    double ema6 = bars.first.close;
+    double ema9 = bars.first.close;
+    const double k6 = 2.0 / (6.0 + 1.0);
+    const double k9 = 2.0 / (9.0 + 1.0);
+
+    final vwapSeries = <double>[];
+    final ema6Series = <double>[];
+    final ema9Series = <double>[];
+
+    for (int i = 0; i < bars.length; i++) {
+      final b = bars[i];
+      final closePrice = (i == bars.length - 1 && liveLtp != null && liveLtp > 0)
+          ? liveLtp
+          : b.close;
+      final vol = math.max(1, b.barVolume).toDouble();
+      final tp = (math.max(b.high, closePrice) +
+              math.min(b.low, closePrice) +
+              closePrice) /
+          3.0;
+      cumPv += tp * vol;
+      cumVol += vol;
+      final calcVwap = cumVol > 0 ? (cumPv / cumVol) : closePrice;
+      final vwapAtBar =
+          (i == bars.length - 1 && liveExchangeAtp != null && liveExchangeAtp > 0)
+              ? liveExchangeAtp
+              : (b.exchangeAtp != null && b.exchangeAtp! > 0
+                  ? b.exchangeAtp!
+                  : calcVwap);
+
+      if (i == 0) {
+        ema6 = closePrice;
+        ema9 = closePrice;
+      } else {
+        ema6 = (closePrice - ema6) * k6 + ema6;
+        ema9 = (closePrice - ema9) * k9 + ema9;
+      }
+
+      vwapSeries.add(vwapAtBar);
+      ema6Series.add(ema6);
+      ema9Series.add(ema9);
+    }
+
+    return (vwap: vwapSeries, ema6: ema6Series, ema9: ema9Series);
+  }
 }

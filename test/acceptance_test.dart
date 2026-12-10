@@ -24,6 +24,8 @@ import 'package:ai_options_pro/data/expiry_historical_backfill_engine.dart';
 import 'package:ai_options_pro/engine/signal_sound_alert_engine.dart';
 import 'package:ai_options_pro/engine/pre_spike_institutional_engine.dart';
 import 'package:ai_options_pro/engine/monthly_institutional_tracker.dart';
+import 'package:ai_options_pro/ui/widgets/option_premium_chart.dart';
+import 'package:ai_options_pro/ui/widgets/pre_spike_institutional_card.dart';
 import 'package:ai_options_pro/data/instrument_master_service.dart';
 import 'package:ai_options_pro/engine/risk_engine.dart';
 import 'package:ai_options_pro/engine/statutory_cost_service.dart';
@@ -1975,6 +1977,77 @@ void main() {
       );
       expect(paRep.totalTrades, greaterThan(0));
       expect(paRep.totalCharges, greaterThan(0.0));
+    });
+  });
+
+  group('Step 11: TradingView Option Premium Chart (1m/3m/5m, VWAP/6E/9E, Auto S/R) & Radar Timestamps', () {
+    test('OptionVwapEmaEngine aggregates 1m bars into 3m/5m & matches computeOverlaySeries with VWAP/EMA snapshot', () {
+      final baseMs = DateTime.utc(2026, 12, 10, 3, 45).millisecondsSinceEpoch; // 09:15 IST
+      final bars1m = <SessionOptionBar>[];
+      for (int i = 0; i < 15; i++) {
+        final p = 100.0 + i * 1.5;
+        bars1m.add(SessionOptionBar(
+          minuteBucketMs: baseMs + i * 60000,
+          open: p - 0.5,
+          high: p + 1.2,
+          low: p - 1.0,
+          close: p,
+          barVolume: 1000 + i * 100,
+        ));
+      }
+      final bars3m = OptionVwapEmaEngine.aggregateBars(bars1m, 3);
+      final bars5m = OptionVwapEmaEngine.aggregateBars(bars1m, 5);
+      expect(bars3m.length, equals(5));
+      expect(bars5m.length, equals(3));
+      expect(bars5m.first.open, closeTo(bars1m.first.open, 0.001));
+      expect(bars5m.first.close, closeTo(bars1m[4].close, 0.001));
+
+      final snap = OptionVwapEmaEngine.computeFromSessionBars(
+        bars: bars1m,
+        liveLtp: 122.5,
+      );
+      final series = OptionVwapEmaEngine.computeOverlaySeries(
+        bars: bars1m,
+        liveLtp: 122.5,
+      );
+      expect(series.vwap.length, equals(15));
+      expect(series.vwap.last, closeTo(snap.sessionVwap, 0.01));
+      expect(series.ema6.last, closeTo(snap.ema6, 0.01));
+      expect(series.ema9.last, closeTo(snap.ema9, 0.01));
+    });
+
+    test('OptionPremiumChartMath detects horizontal Swing Support & Resistance levels cleanly', () {
+      final baseMs = DateTime.utc(2026, 12, 10, 4, 0).millisecondsSinceEpoch;
+      final prices = [100.0, 104.0, 112.0, 105.0, 98.0, 94.0, 99.0, 108.0, 115.0, 107.0, 96.0, 103.0];
+      final bars = <SessionOptionBar>[
+        for (int i = 0; i < prices.length; i++)
+          SessionOptionBar(
+            minuteBucketMs: baseMs + i * 60000,
+            open: prices[i] - 0.5,
+            high: prices[i] + 1.5,
+            low: prices[i] - 1.5,
+            close: prices[i],
+            barVolume: 1500,
+          ),
+      ];
+      final sr = OptionPremiumChartMath.detectHorizontalSR(bars);
+      expect(sr.resistances, isNotEmpty);
+      expect(sr.supports, isNotEmpty);
+      expect(sr.resistances.first, greaterThanOrEqualTo(110.0));
+      expect(sr.supports.first, lessThanOrEqualTo(98.0));
+    });
+
+    test('PreSpikeInstitutionalCard formats IST time, live freshness age & flags stale >= 15m', () {
+      final tEvent = DateTime.utc(2026, 12, 10, 7, 1).millisecondsSinceEpoch; // 12:31 IST
+      final fresh = PreSpikeInstitutionalCard.formatIstTimeAndAge(tEvent, tEvent + 2 * 60000);
+      expect(fresh.istTime, equals('12:31 IST'));
+      expect(fresh.ageText, equals('2m ago'));
+      expect(fresh.isStale, isFalse);
+
+      final stale = PreSpikeInstitutionalCard.formatIstTimeAndAge(tEvent, tEvent + 18 * 60000);
+      expect(stale.istTime, equals('12:31 IST'));
+      expect(stale.ageText, equals('18m ago'));
+      expect(stale.isStale, isTrue);
     });
   });
 }
