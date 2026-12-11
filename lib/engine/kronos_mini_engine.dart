@@ -5,7 +5,10 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import '../core/app_error_logger.dart';
 import '../core/models.dart';
+import '../data/angel_smartapi_engine.dart';
+import '../data/expiry_historical_backfill_engine.dart';
 import '../data/forever_db.dart';
+import '../data/market_data_engine.dart';
 import 'option_vwap_ema_engine.dart';
 
 typedef KronosJson = Map<String, dynamic>;
@@ -1052,5 +1055,194 @@ class KronosMiniEngine {
         guardNote,
       ],
     );
+  }
+
+  final Map<UnderlyingIndex, int> _lastGapCatchupMs = {};
+  bool _hydratedFromDb = false;
+
+  static UnderlyingIndex? _indexFromLabel(String label) {
+    final clean = label.trim().toUpperCase();
+    for (final u in UnderlyingIndex.values) {
+      if (u.label.toUpperCase() == clean) return u;
+    }
+    return null;
+  }
+
+  static KronosMiniBias _biasFromLabel(String raw) {
+    final u = raw.trim().toUpperCase();
+    if (u.contains('BULL')) return KronosMiniBias.bullish;
+    if (u.contains('BEAR')) return KronosMiniBias.bearish;
+    return KronosMiniBias.neutral;
+  }
+
+  /// Pure helper (unit-tested): reconstructs a KronosMiniVerdict from a persisted SQLite row.
+  static KronosMiniVerdict? buildVerdictFromDbRow(Map<String, dynamic> row) {
+    final idx = _indexFromLabel((row['index_name'] ?? '').toString());
+    if (idx == null) return null;
+    final tf = (row['timeframe'] ?? '1m').toString();
+    final ts = (row['candle_ts_ms'] as num?)?.toInt() ?? 0;
+    final refClose = (row['ref_close'] as num?)?.toDouble() ?? 0.0;
+    final predClose = (row['pred_close'] as num?)?.toDouble() ?? refClose;
+    final bias = _biasFromLabel((row['pred_direction'] ?? 'NEUTRAL').toString());
+    final rawConf = (row['raw_confidence'] as num?)?.toDouble() ?? 50.0;
+    final calConf = (row['calibrated_confidence'] as num?)?.toDouble() ?? rawConf;
+    final regime = (row['regime_tag'] ?? 'BALANCED_FLOW').toString();
+    final nativeOnnx = ((row['native_onnx'] as num?)?.toInt() ?? 0) == 1;
+    final movePct = refClose > 0 ? ((predClose - refClose) / refClose) * 100.0 : 0.0;
+    final badge = nativeOnnx
+        ? 'KRONOS $tf CLOSE (FP32 ONNX • CACHED)'
+        : 'KRONOS $tf CLOSE (FP64 • CACHED)';
+
+    return KronosMiniVerdict(
+      index: idx,
+      timestampMs: ts,
+      closedCandleTsMs: ts,
+      timeframe: tf,
+      bias: bias,
+      confidencePct: calConf,
+      rawConfidencePct: rawConf,
+      regimeTrustWeight: 1.0,
+      trendScore: 0.0,
+      volExpansionScore: 0.5,
+      flowAlignmentScore: 0.0,
+      vwapEmaAligned: true,
+      nativeOnnxActive: nativeOnnx,
+      modelBadge: badge,
+      regimeTag: regime,
+      summaryLine:
+          '[$badge] ${bias.shortLabel} (${calConf.toStringAsFixed(0)}%) • $regime (Restored from SQLite)',
+      nativeForecast: predClose > 0
+          ? KronosNativeForecast(
+              timestampMs: ts,
+              candleTsMs: ts,
+              timeframe: tf,
+              refClose: refClose,
+              predOpen: refClose,
+              predHigh: math.max(refClose, predClose),
+              predLow: math.min(refClose, predClose),
+              predClose: predClose,
+              expectedMovePct: double.parse(movePct.toStringAsFixed(4)),
+              precision: nativeOnnx ? 'FP32' : 'FP64',
+            )
+          : null,
+      diagnostics: [
+        'Restored instantly from permanent SQLite ledger ($tf close)',
+        'Ref Close: ${refClose.toStringAsFixed(1)} -> Pred: ${predClose.toStringAsFixed(1)}',
+      ],
+    );
+  }
+
+  /// Instant zero-wait startup hydration: restores calibration + latest 1m/5m verdicts from SQLite
+  /// and pre-warms ONNX session immediately before live broker ticks even arrive.
+  Future<void> hydrateFromDbOnStartup() async {
+    await loadCalibrationFromDb();
+    unawaited(probeNativeBundle());
+    if (_hydratedFromDb) return;
+    _hydratedFromDb = true;
+    try {
+      final rows = await ForeverDatabase.instance.loadLatestKronosPredictionsAllIndices();
+      int restored = 0;
+      for (final row in rows) {
+        final v = buildVerdictFromDbRow(row);
+        if (v == null) continue;
+        final key = '${v.index.name}|${v.timeframe}';
+        _closedVerdictByKey[key] = v;
+        if (v.closedCandleTsMs > 0) {
+          _lastEvaluatedCandleTs[key] = v.closedCandleTsMs;
+        }
+        restored++;
+      }
+      if (restored > 0) {
+        statsNotifier.value++;
+      }
+    } catch (_err, _st) {
+      AppErrorLogger.record('kronos_mini_engine', _err, _st);
+    }
+  }
+
+  /// 1-call lightweight Spot gap catch-up on app reopen / index switch:
+  /// Fetches only missing 1m index spot candles from Angel One (last 2 trading days),
+  /// saves to SQLite, and immediately updates Kronos 1m & 5m closed-candle verdicts.
+  Future<int> catchUpSpotGapAndRefresh(
+    UnderlyingIndex index, {
+    bool force = false,
+  }) async {
+    final nowMs = DateTime.now().millisecondsSinceEpoch;
+    final prevMs = _lastGapCatchupMs[index] ?? 0;
+    if (!force && (nowMs - prevMs) < 45000) return 0;
+    _lastGapCatchupMs[index] = nowMs;
+
+    int newlyInserted = 0;
+    try {
+      var spotBars = await ForeverDatabase.instance.getRecentBars(
+        indexName: index.label,
+        optionType: 'SPOT',
+        limit: 260,
+      );
+      final latestTs = await ForeverDatabase.instance
+          .getLatestSpotBarTimestampMs(index.label);
+      final gapMs = latestTs > 0 ? (nowMs - latestTs) : 999999999;
+
+      if (AngelSmartApiEngine.instance.hasValidJwt &&
+          (force || spotBars.length < 180 || gapMs > 120000)) {
+        final win = ExpiryHistoricalBackfillEngine.buildIstDateWindow(
+          tradingDaysBack: 2,
+        );
+        final rawSpot =
+            await AngelSmartApiEngine.instance.fetchHistoricalCandlesRange1m(
+          exchange: index.spotExchange,
+          symbolToken: ExpiryHistoricalBackfillEngine.spotTokenForIndex(index),
+          fromDateIst: win.fromIst,
+          toDateIst: win.toIst,
+        );
+        final parsed =
+            ExpiryHistoricalBackfillEngine.parseAngelCandleRows(rawSpot);
+        if (parsed.isNotEmpty) {
+          final activeExp =
+              MarketDataEngine.instance.selectedExpiry[index] ?? '';
+          final toSave = parsed.map((s) {
+            final bMs = (s.timestampMs ~/ 60000) * 60000;
+            return OneMinEnrichedBar(
+              timestampMs: bMs,
+              contractId: 'SPOT_${index.dhanSymbol}',
+              indexName: index.label,
+              expiry: activeExp,
+              strike: 0,
+              optionType: 'SPOT',
+              strikeOffset: 0,
+              underlyingSpot: s.close,
+              open: s.open,
+              high: s.high,
+              low: s.low,
+              close: s.close,
+              intervalVolume: s.volume,
+              absoluteOi: 0,
+              delta: 1.0,
+              gamma: 0.0,
+              theta: 0.0,
+              vega: 0.0,
+            );
+          }).toList();
+          newlyInserted =
+              await ForeverDatabase.instance.insertHistoricalBarsIfMissing(toSave);
+          spotBars = await ForeverDatabase.instance.getRecentBars(
+            indexName: index.label,
+            optionType: 'SPOT',
+            limit: 260,
+          );
+        }
+      }
+
+      if (spotBars.length >= 4) {
+        await processClosedSpotBars(
+          index: index,
+          recentSpotBars: spotBars,
+          chainRows: MarketDataEngine.instance.optionChainRows[index] ?? const [],
+        );
+      }
+    } catch (_err, _st) {
+      AppErrorLogger.record('kronos_mini_engine', _err, _st);
+    }
+    return newlyInserted;
   }
 }

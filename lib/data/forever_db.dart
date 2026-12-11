@@ -1557,4 +1557,115 @@ class ForeverDatabase {
       return const {};
     }
   }
+
+  /// Loads the latest saved 1m & 5m Kronos prediction per index for instant zero-wait app reopen.
+  Future<List<DbRow>> loadLatestKronosPredictionsAllIndices() async {
+    try {
+      final db = await database;
+      return await db.rawQuery(
+        'SELECT kp.* FROM kronos_predictions kp '
+        'INNER JOIN ('
+        '  SELECT index_name, timeframe, MAX(candle_ts_ms) AS max_ts '
+        '  FROM kronos_predictions GROUP BY index_name, timeframe'
+        ') latest '
+        'ON kp.index_name = latest.index_name '
+        'AND kp.timeframe = latest.timeframe '
+        'AND kp.candle_ts_ms = latest.max_ts',
+      );
+    } catch (_err, _st) {
+      AppErrorLogger.record('forever_db', _err, _st);
+      return const [];
+    }
+  }
+
+  /// Loads full Kronos prediction history with optional index, timeframe, directional & hit filters.
+  Future<List<DbRow>> loadKronosPredictionHistory({
+    String? indexName,
+    String? timeframe,
+    bool directionalOnly = false,
+    bool? hitOnly,
+    int limit = 200,
+  }) async {
+    try {
+      final db = await database;
+      final whereParts = <String>[];
+      final args = <Object>[];
+      if (indexName != null && indexName.isNotEmpty) {
+        whereParts.add('index_name = ?');
+        args.add(indexName);
+      }
+      if (timeframe != null && timeframe.isNotEmpty) {
+        whereParts.add('timeframe = ?');
+        args.add(timeframe);
+      }
+      if (directionalOnly) {
+        whereParts.add("pred_direction IN ('BULLISH_BIAS', 'BEARISH_BIAS')");
+      }
+      if (hitOnly != null) {
+        whereParts.add('scored_at_ms IS NOT NULL AND hit = ?');
+        args.add(hitOnly ? 1 : 0);
+      }
+      return await db.query(
+        'kronos_predictions',
+        where: whereParts.isEmpty ? null : whereParts.join(' AND '),
+        whereArgs: args.isEmpty ? null : args,
+        orderBy: 'candle_ts_ms DESC',
+        limit: limit,
+      );
+    } catch (_err, _st) {
+      AppErrorLogger.record('forever_db', _err, _st);
+      return const [];
+    }
+  }
+
+  /// Returns all-time Kronos prediction counts (total / scored / pending / directional / neutral).
+  Future<Map<String, int>> getKronosLedgerCounts({String? indexName}) async {
+    try {
+      final db = await database;
+      final whereSql = (indexName != null && indexName.isNotEmpty)
+          ? 'WHERE index_name = ?'
+          : '';
+      final args = (indexName != null && indexName.isNotEmpty)
+          ? <Object>[indexName]
+          : <Object>[];
+      final res = await db.rawQuery(
+        'SELECT '
+        'COUNT(*) AS total, '
+        'SUM(CASE WHEN scored_at_ms IS NOT NULL THEN 1 ELSE 0 END) AS scored, '
+        'SUM(CASE WHEN scored_at_ms IS NULL THEN 1 ELSE 0 END) AS pending, '
+        "SUM(CASE WHEN pred_direction IN ('BULLISH_BIAS','BEARISH_BIAS') THEN 1 ELSE 0 END) AS directional "
+        'FROM kronos_predictions $whereSql',
+        args,
+      );
+      if (res.isEmpty) {
+        return const {'total': 0, 'scored': 0, 'pending': 0, 'directional': 0};
+      }
+      final r = res.first;
+      return {
+        'total': (r['total'] as num?)?.toInt() ?? 0,
+        'scored': (r['scored'] as num?)?.toInt() ?? 0,
+        'pending': (r['pending'] as num?)?.toInt() ?? 0,
+        'directional': (r['directional'] as num?)?.toInt() ?? 0,
+      };
+    } catch (_err, _st) {
+      AppErrorLogger.record('forever_db', _err, _st);
+      return const {'total': 0, 'scored': 0, 'pending': 0, 'directional': 0};
+    }
+  }
+
+  /// Returns the latest stored 1-minute SPOT bar timestamp for [indexName] (0 if none).
+  Future<int> getLatestSpotBarTimestampMs(String indexName) async {
+    try {
+      final db = await database;
+      final res = await db.rawQuery(
+        "SELECT MAX(timestamp_ms) AS max_ts FROM one_min_bars WHERE index_name = ? AND option_type = 'SPOT'",
+        [indexName],
+      );
+      if (res.isEmpty) return 0;
+      return (res.first['max_ts'] as num?)?.toInt() ?? 0;
+    } catch (_err, _st) {
+      AppErrorLogger.record('forever_db', _err, _st);
+      return 0;
+    }
+  }
 }

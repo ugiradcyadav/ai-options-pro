@@ -4,6 +4,7 @@ import '../../core/models.dart';
 import '../../engine/option_vwap_ema_engine.dart';
 import '../../engine/pre_spike_institutional_engine.dart';
 import '../../engine/trendline_engine.dart';
+import '../../engine/williams_fractal_engine.dart';
 import '../theme/quant_theme.dart';
 
 class HorizontalSrLevels {
@@ -21,56 +22,21 @@ class HorizontalSrLevels {
 class OptionPremiumChartMath {
   OptionPremiumChartMath._();
 
-  /// Detects key horizontal Swing Support & Resistance price zones from visible option bars.
+  /// Backward-compatible Swing S/R helper (delegates to WilliamsFractalEngine when wide enough).
   static HorizontalSrLevels detectHorizontalSR(
     List<SessionOptionBar> bars, {
     int pivotWindow = 2,
     int maxPerSide = 2,
   }) {
-    if (bars.length < (pivotWindow * 2 + 3)) return HorizontalSrLevels.empty;
-    final refPrice = bars.last.close;
-    if (refPrice <= 0) return HorizontalSrLevels.empty;
-
-    final rawRes = <double>[];
-    final rawSup = <double>[];
-
-    for (int i = pivotWindow; i < bars.length - pivotWindow; i++) {
-      bool isHigh = true;
-      bool isLow = true;
-      for (int k = 1; k <= pivotWindow; k++) {
-        if (bars[i].high < bars[i - k].high || bars[i].high < bars[i + k].high) {
-          isHigh = false;
-        }
-        if (bars[i].low > bars[i - k].low || bars[i].low > bars[i + k].low) {
-          isLow = false;
-        }
-      }
-      if (isHigh && bars[i].high > 0) rawRes.add(bars[i].high);
-      if (isLow && bars[i].low > 0) rawSup.add(bars[i].low);
-    }
-
-    List<double> clusterLevels(List<double> levels, {required bool aboveRef}) {
-      final filtered = levels
-          .where((p) => aboveRef ? p >= refPrice * 0.995 : p <= refPrice * 1.005)
-          .toList();
-      if (filtered.isEmpty) return const [];
-      // Sort closest to current price first
-      filtered.sort((a, b) => (a - refPrice).abs().compareTo((b - refPrice).abs()));
-      final merged = <double>[];
-      final tol = math.max(0.60, refPrice * 0.008);
-      for (final lvl in filtered) {
-        final tooClose = merged.any((m) => (m - lvl).abs() <= tol);
-        if (!tooClose) {
-          merged.add(double.parse(lvl.toStringAsFixed(2)));
-          if (merged.length >= maxPerSide) break;
-        }
-      }
-      return merged;
-    }
-
+    final wf = WilliamsFractalEngine.detect(
+      bars,
+      leftBars: pivotWindow,
+      rightBars: pivotWindow,
+      maxLevelsPerSide: maxPerSide,
+    );
     return HorizontalSrLevels(
-      supports: clusterLevels(rawSup, aboveRef: false),
-      resistances: clusterLevels(rawRes, aboveRef: true),
+      supports: wf.supportLevels,
+      resistances: wf.resistanceLevels,
     );
   }
 
@@ -90,11 +56,11 @@ class OptionPremiumChartMath {
   }
 }
 
-/// TradingView-grade native 60fps Option Premium Candlestick Chart:
-/// - 1m | 3m | 5m timeframe selector (live aggregated from today's 09:15 IST 1m session candles)
-/// - Exact Session VWAP + 6 EMA + 9 EMA lines (100% synced with Selected Premium Analysis card)
-/// - Auto S/R (Swing Horizontal Support/Resistance + Pivot Trendlines)
-/// - SL / TP / Institutional Footprint price overlays + Volume histogram
+/// TradingView-grade native 60fps Candlestick Chart (Options & Index Spot):
+/// - Timeframes: 1m | 3m | 5m (plus 15m for Index Spot)
+/// - Williams Fractals Swing High/Low (default 25 left, 2 right -> WF25 | WF12 | WF5)
+/// - Exact Session VWAP + 6 EMA + 9 EMA + Pivot Trendlines + Volume histogram
+/// - Optional SL / TP / Institutional Footprint / PDH / PDL / Kronos Projection overlays
 /// - Interactive Crosshair OHLCV HUD + Pinch-Zoom + Drag-Pan + Fullscreen Expand
 class OptionPremiumChart extends StatefulWidget {
   final String symbolTitle;
@@ -103,7 +69,11 @@ class OptionPremiumChart extends StatefulWidget {
   final double? liveExchangeAtp;
   final double? slLine;
   final double? tpLine;
+  final double? pdhLine;
+  final double? pdlLine;
+  final double? kronosTargetLine;
   final InstitutionalFootprintEvent? topFootprint;
+  final List<int> availableTimeframes;
   final double chartHeight;
   final bool isFullscreen;
 
@@ -115,7 +85,11 @@ class OptionPremiumChart extends StatefulWidget {
     this.liveExchangeAtp,
     this.slLine,
     this.tpLine,
+    this.pdhLine,
+    this.pdlLine,
+    this.kronosTargetLine,
     this.topFootprint,
+    this.availableTimeframes = const [1, 3, 5],
     this.chartHeight = 220,
     this.isFullscreen = false,
   });
@@ -125,17 +99,30 @@ class OptionPremiumChart extends StatefulWidget {
 }
 
 class _OptionPremiumChartState extends State<OptionPremiumChart> {
-  int _tfMinutes = 1; // 1 | 3 | 5
-  int _visibleCount = 40;
-  int _rightOffset = 0; // 0 = latest candle anchored at right
+  int _tfMinutes = 1;
+  int _wfLeftBars = 25; // Default 25-left Williams Fractals (user locked)
+  int _visibleCount = 48;
+  int _rightOffset = 0;
   int _touchedIdx = -1;
   bool _showVwap = true;
   bool _showEma = true;
   bool _showSr = true;
   bool _showTradeLines = true;
 
-  double _scaleBaseCount = 40;
+  double _scaleBaseCount = 48;
   double _dragAccumPx = 0.0;
+
+  void _cycleWilliamsFractal() {
+    setState(() {
+      if (_wfLeftBars == 25) {
+        _wfLeftBars = 12;
+      } else if (_wfLeftBars == 12) {
+        _wfLeftBars = 5;
+      } else {
+        _wfLeftBars = 25;
+      }
+    });
+  }
 
   void _openFullscreen() {
     showDialog<void>(
@@ -150,7 +137,11 @@ class _OptionPremiumChartState extends State<OptionPremiumChart> {
           liveExchangeAtp: widget.liveExchangeAtp,
           slLine: widget.slLine,
           tpLine: widget.tpLine,
+          pdhLine: widget.pdhLine,
+          pdlLine: widget.pdlLine,
+          kronosTargetLine: widget.kronosTargetLine,
           topFootprint: widget.topFootprint,
+          availableTimeframes: widget.availableTimeframes,
         ),
       ),
     );
@@ -181,7 +172,7 @@ class _OptionPremiumChartState extends State<OptionPremiumChart> {
             ),
             const SizedBox(height: 8),
             Text(
-              'Loading today 09:15 IST 1m candles for ${widget.symbolTitle}...',
+              'Loading 1m candles for ${widget.symbolTitle}...',
               textAlign: TextAlign.center,
               style: QuantTheme.mono(size: 10, color: QuantTheme.textSecondary),
             ),
@@ -190,16 +181,23 @@ class _OptionPremiumChartState extends State<OptionPremiumChart> {
       );
     }
 
-    // Compute exact Session VWAP + 6 EMA + 9 EMA across the full session before slicing viewport
+    // Compute Session VWAP + 6/9 EMA + Williams Fractals across FULL session series
+    // so 25-left fractals have full lookback history even when zoomed in!
     final overlays = OptionVwapEmaEngine.computeOverlaySeries(
       bars: aggBars,
       liveLtp: widget.liveLtp > 0 ? widget.liveLtp : aggBars.last.close,
       liveExchangeAtp: widget.liveExchangeAtp,
     );
+    final fullWf = WilliamsFractalEngine.detect(
+      aggBars,
+      leftBars: _wfLeftBars,
+      rightBars: 2,
+      maxLevelsPerSide: 2,
+    );
 
     final total = aggBars.length;
     final minVis = math.min(12, total);
-    final maxVis = math.max(minVis, math.min(120, total));
+    final maxVis = math.max(minVis, math.min(140, total));
     final clampedVis = _visibleCount.clamp(minVis, maxVis).toInt();
     final maxOff = math.max(0, total - clampedVis);
     final clampedOff = _rightOffset.clamp(0, maxOff).toInt();
@@ -211,7 +209,26 @@ class _OptionPremiumChartState extends State<OptionPremiumChart> {
     final visEma6 = overlays.ema6.sublist(startIdx, endIdx);
     final visEma9 = overlays.ema9.sublist(startIdx, endIdx);
 
-    // TrendlineEngine (diagonal S/R) + Horizontal Swing S/R
+    // Map full-series Williams Fractal points into visible index coordinates
+    final visHighPts = fullWf.swingHighs
+        .where((p) => p.barIndex >= startIdx && p.barIndex < endIdx)
+        .map((p) => WilliamsFractalPoint(
+              barIndex: p.barIndex - startIdx,
+              timestampMs: p.timestampMs,
+              price: p.price,
+              isHigh: true,
+            ))
+        .toList();
+    final visLowPts = fullWf.swingLows
+        .where((p) => p.barIndex >= startIdx && p.barIndex < endIdx)
+        .map((p) => WilliamsFractalPoint(
+              barIndex: p.barIndex - startIdx,
+              timestampMs: p.timestampMs,
+              price: p.price,
+              isHigh: false,
+            ))
+        .toList();
+
     final enrichedForSr = visBars
         .map((b) => OneMinEnrichedBar(
               timestampMs: b.minuteBucketMs,
@@ -235,7 +252,6 @@ class _OptionPremiumChartState extends State<OptionPremiumChart> {
             ))
         .toList();
     final trendSr = TrendlineEngine.detect(enrichedForSr, pivotWindow: 2);
-    final horizSr = OptionPremiumChartMath.detectHorizontalSR(visBars);
 
     final selIdx = (_touchedIdx >= 0 && _touchedIdx < visBars.length)
         ? _touchedIdx
@@ -245,6 +261,9 @@ class _OptionPremiumChartState extends State<OptionPremiumChart> {
     final selEma6 = visEma6[selIdx];
     final selEma9 = visEma9[selIdx];
     final isBullSel = selBar.close >= selBar.open;
+
+    final lastSwH = fullWf.lastSwingHigh?.price;
+    final lastSwL = fullWf.lastSwingLow?.price;
 
     return Container(
       width: double.infinity,
@@ -257,15 +276,18 @@ class _OptionPremiumChartState extends State<OptionPremiumChart> {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          // Row 1: Timeframe switcher (1m | 3m | 5m) + Overlay chips + Fit + Expand
+          // Row 1: Timeframe switcher + WF25/12/5 switcher + Overlays + Fit + Expand
           SingleChildScrollView(
             scrollDirection: Axis.horizontal,
             child: Row(
               children: [
-                for (final tf in const [1, 3, 5]) ...[
+                for (final tf in widget.availableTimeframes) ...[
                   _tfPill(tf),
                   const SizedBox(width: 4),
                 ],
+                const SizedBox(width: 3),
+                _toggleChip('WF$_wfLeftBars', _showSr, const Color(0xFF0D9488),
+                    _cycleWilliamsFractal),
                 const SizedBox(width: 4),
                 _toggleChip('VWAP', _showVwap, const Color(0xFF9333EA),
                     () => setState(() => _showVwap = !_showVwap)),
@@ -276,7 +298,7 @@ class _OptionPremiumChartState extends State<OptionPremiumChart> {
                 _toggleChip('S/R', _showSr, QuantTheme.positive,
                     () => setState(() => _showSr = !_showSr)),
                 const SizedBox(width: 4),
-                _toggleChip('SL/TP', _showTradeLines, QuantTheme.negative,
+                _toggleChip('LVLS', _showTradeLines, QuantTheme.negative,
                     () => setState(() => _showTradeLines = !_showTradeLines)),
                 if (_rightOffset > 0 || _touchedIdx >= 0) ...[
                   const SizedBox(width: 4),
@@ -284,7 +306,7 @@ class _OptionPremiumChartState extends State<OptionPremiumChart> {
                     setState(() {
                       _rightOffset = 0;
                       _touchedIdx = -1;
-                      _visibleCount = 40;
+                      _visibleCount = 48;
                     });
                   }),
                 ],
@@ -296,7 +318,7 @@ class _OptionPremiumChartState extends State<OptionPremiumChart> {
             ),
           ),
           const SizedBox(height: 5),
-          // Row 2: TradingView-style Per-Candle OHLCV + VWAP / 6E / 9E HUD
+          // Row 2: TradingView-style Per-Candle OHLCV + VWAP / 6E / 9E + WF25 Swing High/Low HUD
           Container(
             width: double.infinity,
             padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 4),
@@ -335,31 +357,39 @@ class _OptionPremiumChartState extends State<OptionPremiumChart> {
                   mainAxisAlignment: MainAxisAlignment.spaceBetween,
                   children: [
                     Text(
-                      'V ${OptionPremiumChartMath.formatCompactVol(selBar.barVolume)} • VWAP ${selVwap.toStringAsFixed(1)}',
+                      'V ${OptionPremiumChartMath.formatCompactVol(selBar.barVolume)} • VWAP ${selVwap.toStringAsFixed(1)} • 6E ${selEma6.toStringAsFixed(1)} / 9E ${selEma9.toStringAsFixed(1)}',
                       style: QuantTheme.mono(
-                          size: 8.4, color: const Color(0xFF9333EA)),
-                    ),
-                    Text(
-                      '6E ${selEma6.toStringAsFixed(1)}  •  9E ${selEma9.toStringAsFixed(1)}',
-                      style: QuantTheme.mono(
-                          size: 8.4, color: const Color(0xFF0284C7)),
+                          size: 8.2, color: const Color(0xFF9333EA)),
                     ),
                   ],
                 ),
+                if (lastSwH != null || lastSwL != null) ...[
+                  const SizedBox(height: 1.5),
+                  Text(
+                    'WF${fullWf.effectiveLeftBars}L Swings: High ${lastSwH != null ? lastSwH.toStringAsFixed(1) : "--"}  •  Low ${lastSwL != null ? lastSwL.toStringAsFixed(1) : "--"}',
+                    style: QuantTheme.mono(
+                        size: 8.2,
+                        color: const Color(0xFF0D9488),
+                        weight: FontWeight.w800),
+                  ),
+                ],
               ],
             ),
           ),
           const SizedBox(height: 5),
-          // Row 3: Interactive 60fps Canvas (Tap/LongPress Crosshair + Pinch Zoom + Drag Pan)
+          // Row 3: Interactive 60fps Canvas
           LayoutBuilder(
             builder: (ctx, box) {
               final chartW = box.maxWidth;
-              final plotW = math.max(80.0, chartW - 50.0);
+              final plotW = math.max(80.0, chartW - 52.0);
 
               void updateCrosshair(double localX) {
                 if (visBars.isEmpty) return;
                 final frac = (localX / plotW).clamp(0.0, 0.999).toDouble();
-                final idx = (frac * visBars.length).floor().clamp(0, visBars.length - 1).toInt();
+                final idx = (frac * visBars.length)
+                    .floor()
+                    .clamp(0, visBars.length - 1)
+                    .toInt();
                 if (_touchedIdx != idx) {
                   setState(() => _touchedIdx = idx);
                 }
@@ -373,7 +403,7 @@ class _OptionPremiumChartState extends State<OptionPremiumChart> {
                 onDoubleTap: () => setState(() {
                   _touchedIdx = -1;
                   _rightOffset = 0;
-                  _visibleCount = 40;
+                  _visibleCount = 48;
                 }),
                 onScaleStart: (details) {
                   _scaleBaseCount = _visibleCount.toDouble();
@@ -383,16 +413,14 @@ class _OptionPremiumChartState extends State<OptionPremiumChart> {
                   if (details.pointerCount >= 2) {
                     final nextCount = (_scaleBaseCount / details.scale)
                         .round()
-                        .clamp(12, math.max(12, math.min(120, total)))
+                        .clamp(12, math.max(12, math.min(140, total)))
                         .toInt();
                     if (nextCount != _visibleCount) {
                       setState(() => _visibleCount = nextCount);
                     }
                   } else if (_touchedIdx >= 0) {
-                    // When crosshair is active, single-finger drag scrubs candles smoothly
                     updateCrosshair(details.localFocalPoint.dx);
                   } else {
-                    // Single-finger drag pans historical bars left/right
                     _dragAccumPx += details.focalPointDelta.dx;
                     final pxPerBar = math.max(4.0, plotW / visBars.length);
                     final deltaBars = (_dragAccumPx / pxPerBar).truncate();
@@ -424,10 +452,18 @@ class _OptionPremiumChartState extends State<OptionPremiumChart> {
                         ema6: visEma6,
                         ema9: visEma9,
                         trendSr: trendSr,
-                        horizSr: horizSr,
+                        wfHighPts: visHighPts,
+                        wfLowPts: visLowPts,
+                        wfResLevels: fullWf.resistanceLevels,
+                        wfSupLevels: fullWf.supportLevels,
+                        wfLabel: 'W${fullWf.effectiveLeftBars}',
                         liveLtp: widget.liveLtp > 0 ? widget.liveLtp : visBars.last.close,
                         slLine: _showTradeLines ? widget.slLine : null,
                         tpLine: _showTradeLines ? widget.tpLine : null,
+                        pdhLine: _showTradeLines ? widget.pdhLine : null,
+                        pdlLine: _showTradeLines ? widget.pdlLine : null,
+                        kronosTargetLine:
+                            _showTradeLines ? widget.kronosTargetLine : null,
                         footprint: widget.topFootprint,
                         showVwap: _showVwap,
                         showEma: _showEma,
@@ -444,7 +480,7 @@ class _OptionPremiumChartState extends State<OptionPremiumChart> {
           Text(
             _touchedIdx >= 0
                 ? 'Crosshair locked • Drag to inspect OHLC • Double-tap to unlock & pan'
-                : 'Tap candle for OHLC crosshair • Pinch to zoom • Drag to pan${widget.isFullscreen ? "" : " • Tap ⤢ for Fullscreen"}',
+                : 'Williams Fractals (25L/2R) • Tap WF chip to switch 25/12/5 • Pinch zoom • Drag pan',
             style: QuantTheme.mono(size: 8.0, color: QuantTheme.textSecondary),
           ),
         ],
@@ -531,7 +567,11 @@ class _FullscreenChartDialog extends StatelessWidget {
   final double? liveExchangeAtp;
   final double? slLine;
   final double? tpLine;
+  final double? pdhLine;
+  final double? pdlLine;
+  final double? kronosTargetLine;
   final InstitutionalFootprintEvent? topFootprint;
+  final List<int> availableTimeframes;
 
   const _FullscreenChartDialog({
     required this.symbolTitle,
@@ -540,7 +580,11 @@ class _FullscreenChartDialog extends StatelessWidget {
     this.liveExchangeAtp,
     this.slLine,
     this.tpLine,
+    this.pdhLine,
+    this.pdlLine,
+    this.kronosTargetLine,
     this.topFootprint,
+    this.availableTimeframes = const [1, 3, 5],
   });
 
   @override
@@ -552,7 +596,7 @@ class _FullscreenChartDialog extends StatelessWidget {
         backgroundColor: QuantTheme.headerNavy,
         foregroundColor: Colors.white,
         title: Text(
-          '$symbolTitle • ₹${liveLtp.toStringAsFixed(2)}',
+          '$symbolTitle • ${liveLtp.toStringAsFixed(1)}',
           style: QuantTheme.heading(size: 14, color: Colors.white),
         ),
       ),
@@ -565,8 +609,12 @@ class _FullscreenChartDialog extends StatelessWidget {
           liveExchangeAtp: liveExchangeAtp,
           slLine: slLine,
           tpLine: tpLine,
+          pdhLine: pdhLine,
+          pdlLine: pdlLine,
+          kronosTargetLine: kronosTargetLine,
           topFootprint: topFootprint,
-          chartHeight: math.max(320.0, screenH - 220.0),
+          availableTimeframes: availableTimeframes,
+          chartHeight: math.max(320.0, screenH - 240.0),
           isFullscreen: true,
         ),
       ),
@@ -580,10 +628,17 @@ class _OptionPremiumChartPainter extends CustomPainter {
   final List<double> ema6;
   final List<double> ema9;
   final TrendlineAnalysis trendSr;
-  final HorizontalSrLevels horizSr;
+  final List<WilliamsFractalPoint> wfHighPts;
+  final List<WilliamsFractalPoint> wfLowPts;
+  final List<double> wfResLevels;
+  final List<double> wfSupLevels;
+  final String wfLabel;
   final double liveLtp;
   final double? slLine;
   final double? tpLine;
+  final double? pdhLine;
+  final double? pdlLine;
+  final double? kronosTargetLine;
   final InstitutionalFootprintEvent? footprint;
   final bool showVwap;
   final bool showEma;
@@ -596,10 +651,17 @@ class _OptionPremiumChartPainter extends CustomPainter {
     required this.ema6,
     required this.ema9,
     required this.trendSr,
-    required this.horizSr,
+    required this.wfHighPts,
+    required this.wfLowPts,
+    required this.wfResLevels,
+    required this.wfSupLevels,
+    required this.wfLabel,
     required this.liveLtp,
     required this.slLine,
     required this.tpLine,
+    required this.pdhLine,
+    required this.pdlLine,
+    required this.kronosTargetLine,
     required this.footprint,
     required this.showVwap,
     required this.showEma,
@@ -611,16 +673,15 @@ class _OptionPremiumChartPainter extends CustomPainter {
   void paint(Canvas canvas, Size size) {
     if (bars.isEmpty) return;
 
-    const double rightAxisW = 50.0;
+    const double rightAxisW = 52.0;
     const double bottomAxisH = 16.0;
-    const double topPad = 8.0;
+    const double topPad = 10.0;
     final double plotW = math.max(40.0, size.width - rightAxisW);
     final double usableH = math.max(40.0, size.height - bottomAxisH - topPad);
     final double pricePaneH = usableH * 0.78;
     final double volTop = topPad + pricePaneH + 4.0;
     final double volPaneH = math.max(12.0, usableH - pricePaneH - 4.0);
 
-    // 1. Price bounds (include visible bars, VWAP, EMA6/9, and nearby S/R)
     double minP = bars.first.low;
     double maxP = bars.first.high;
     int maxVol = 1;
@@ -646,7 +707,7 @@ class _OptionPremiumChartPainter extends CustomPainter {
       if (liveLtp < minP) minP = liveLtp;
       if (liveLtp > maxP) maxP = liveLtp;
     }
-    final pad = math.max(0.8, (maxP - minP) * 0.10);
+    final pad = math.max(0.8, (maxP - minP) * 0.11);
     minP = math.max(0.05, minP - pad);
     maxP += pad;
     final spanP = math.max(0.5, maxP - minP);
@@ -658,7 +719,7 @@ class _OptionPremiumChartPainter extends CustomPainter {
     final bodyW = (barStep * 0.64).clamp(2.0, 12.0).toDouble();
     double xOf(int i) => (i + 0.5) * barStep;
 
-    // 2. Subtle TradingView grid + Right Y-Axis price labels
+    // 1. Grid + Right Y-Axis
     final gridPaint = Paint()
       ..color = QuantTheme.border.withOpacity(0.55)
       ..strokeWidth = 0.6;
@@ -668,13 +729,12 @@ class _OptionPremiumChartPainter extends CustomPainter {
       final pVal = maxP - (spanP * g / 4.0);
       _drawText(
         canvas,
-        pVal.toStringAsFixed(1),
+        pVal >= 1000 ? pVal.toStringAsFixed(0) : pVal.toStringAsFixed(1),
         Offset(plotW + 4, py - 5),
         QuantTheme.textSecondary,
-        8.2,
+        8.0,
       );
     }
-    // Right axis divider & volume separator
     canvas.drawLine(
       Offset(plotW, 0),
       Offset(plotW, size.height - bottomAxisH),
@@ -686,36 +746,64 @@ class _OptionPremiumChartPainter extends CustomPainter {
       gridPaint,
     );
 
-    // 3. Horizontal Swing S/R lines + Diagonal Pivot Trendlines
+    // 2. Williams Fractal Horizontal Swing S/R Levels + Diagonal Pivot Trendlines
     if (showSr) {
-      for (final sup in horizSr.supports) {
+      for (final sup in wfSupLevels) {
         if (sup >= minP && sup <= maxP) {
+          final sy = yOf(sup);
           _drawDashedHLine(
             canvas,
-            yOf(sup),
+            sy,
             plotW,
-            QuantTheme.positive.withOpacity(0.60),
+            QuantTheme.positive.withOpacity(0.75),
             dash: 5,
             gap: 4,
-            width: 1.0,
+            width: 1.15,
           );
-          _drawRightTag(canvas, plotW, yOf(sup), 'S ${sup.toStringAsFixed(0)}',
-              QuantTheme.positive.withOpacity(0.85));
+          _drawRightTag(
+            canvas,
+            plotW,
+            sy,
+            '${wfLabel}L',
+            QuantTheme.positive.withOpacity(0.90),
+          );
+          _drawText(
+            canvas,
+            '${wfLabel} LOW ${sup.toStringAsFixed(1)}',
+            Offset(4, math.min(topPad + pricePaneH - 10, sy + 2)),
+            QuantTheme.positive,
+            7.6,
+            weight: FontWeight.w800,
+          );
         }
       }
-      for (final res in horizSr.resistances) {
+      for (final res in wfResLevels) {
         if (res >= minP && res <= maxP) {
+          final ry = yOf(res);
           _drawDashedHLine(
             canvas,
-            yOf(res),
+            ry,
             plotW,
-            QuantTheme.negative.withOpacity(0.60),
+            QuantTheme.negative.withOpacity(0.75),
             dash: 5,
             gap: 4,
-            width: 1.0,
+            width: 1.15,
           );
-          _drawRightTag(canvas, plotW, yOf(res), 'R ${res.toStringAsFixed(0)}',
-              QuantTheme.negative.withOpacity(0.85));
+          _drawRightTag(
+            canvas,
+            plotW,
+            ry,
+            '${wfLabel}H',
+            QuantTheme.negative.withOpacity(0.90),
+          );
+          _drawText(
+            canvas,
+            '${wfLabel} HIGH ${res.toStringAsFixed(1)}',
+            Offset(4, math.max(topPad, ry - 10)),
+            QuantTheme.negative,
+            7.6,
+            weight: FontWeight.w800,
+          );
         }
       }
       if (trendSr.supportLine != null) {
@@ -726,8 +814,8 @@ class _OptionPremiumChartPainter extends CustomPainter {
           p1,
           p2,
           Paint()
-            ..color = QuantTheme.positive.withOpacity(0.80)
-            ..strokeWidth = 1.3,
+            ..color = QuantTheme.positive.withOpacity(0.55)
+            ..strokeWidth = 1.1,
         );
       }
       if (trendSr.resistanceLine != null) {
@@ -738,13 +826,30 @@ class _OptionPremiumChartPainter extends CustomPainter {
           p1,
           p2,
           Paint()
-            ..color = QuantTheme.negative.withOpacity(0.80)
-            ..strokeWidth = 1.3,
+            ..color = QuantTheme.negative.withOpacity(0.55)
+            ..strokeWidth = 1.1,
         );
       }
     }
 
-    // 4. Institutional Footprint Level & Editable SL / TP Lines
+    // 3. PDH / PDL / Kronos Target / Institutional Footprint / SL / TP Lines
+    if (pdhLine != null && pdhLine! >= minP && pdhLine! <= maxP) {
+      final y = yOf(pdhLine!);
+      _drawDashedHLine(canvas, y, plotW, const Color(0xFFEA580C), dash: 4, gap: 4, width: 1.0);
+      _drawRightTag(canvas, plotW, y, 'PDH', const Color(0xFFEA580C));
+    }
+    if (pdlLine != null && pdlLine! >= minP && pdlLine! <= maxP) {
+      final y = yOf(pdlLine!);
+      _drawDashedHLine(canvas, y, plotW, const Color(0xFF0284C7), dash: 4, gap: 4, width: 1.0);
+      _drawRightTag(canvas, plotW, y, 'PDL', const Color(0xFF0284C7));
+    }
+    if (kronosTargetLine != null &&
+        kronosTargetLine! >= minP &&
+        kronosTargetLine! <= maxP) {
+      final y = yOf(kronosTargetLine!);
+      _drawDashedHLine(canvas, y, plotW, const Color(0xFF7C3AED), dash: 3, gap: 3, width: 1.1);
+      _drawRightTag(canvas, plotW, y, 'KRN', const Color(0xFF7C3AED));
+    }
     if (footprint != null &&
         footprint!.priceLevel >= minP &&
         footprint!.priceLevel <= maxP) {
@@ -765,15 +870,15 @@ class _OptionPremiumChartPainter extends CustomPainter {
     if (slLine != null && slLine! > 0 && slLine! >= minP && slLine! <= maxP) {
       final sy = yOf(slLine!);
       _drawDashedHLine(canvas, sy, plotW, QuantTheme.negative, dash: 6, gap: 3, width: 1.2);
-      _drawRightTag(canvas, plotW, sy, 'SL ${slLine!.toStringAsFixed(1)}', QuantTheme.negative);
+      _drawRightTag(canvas, plotW, sy, 'SL ${slLine!.toStringAsFixed(0)}', QuantTheme.negative);
     }
     if (tpLine != null && tpLine! > 0 && tpLine! >= minP && tpLine! <= maxP) {
       final ty = yOf(tpLine!);
       _drawDashedHLine(canvas, ty, plotW, QuantTheme.positive, dash: 6, gap: 3, width: 1.2);
-      _drawRightTag(canvas, plotW, ty, 'TP ${tpLine!.toStringAsFixed(1)}', QuantTheme.positive);
+      _drawRightTag(canvas, plotW, ty, 'TP ${tpLine!.toStringAsFixed(0)}', QuantTheme.positive);
     }
 
-    // 5. Volume Histogram + Candlesticks
+    // 4. Volume Histogram + Candlesticks
     final bullPaint = Paint()..color = QuantTheme.positive;
     final bearPaint = Paint()..color = QuantTheme.negative;
 
@@ -783,7 +888,6 @@ class _OptionPremiumChartPainter extends CustomPainter {
       final isBull = b.close >= b.open;
       final paint = isBull ? bullPaint : bearPaint;
 
-      // Volume bar
       final vh = (b.barVolume / maxVol) * volPaneH;
       canvas.drawRect(
         Rect.fromLTWH(
@@ -795,7 +899,6 @@ class _OptionPremiumChartPainter extends CustomPainter {
         Paint()..color = (isBull ? QuantTheme.positive : QuantTheme.negative).withOpacity(0.32),
       );
 
-      // Wick
       canvas.drawLine(
         Offset(cx, yOf(b.high)),
         Offset(cx, yOf(b.low)),
@@ -804,7 +907,6 @@ class _OptionPremiumChartPainter extends CustomPainter {
           ..strokeWidth = 1.1,
       );
 
-      // Body
       final topY = yOf(math.max(b.open, b.close));
       final botY = yOf(math.min(b.open, b.close));
       final bh = math.max(1.4, botY - topY);
@@ -814,7 +916,33 @@ class _OptionPremiumChartPainter extends CustomPainter {
       );
     }
 
-    // 6. Session VWAP + 6 EMA + 9 EMA smooth paths
+    // 5. Williams Fractal ▲ / ▼ Pivot Triangles on Candles
+    if (showSr) {
+      final highTriPaint = Paint()..color = QuantTheme.negative;
+      for (final p in wfHighPts) {
+        final cx = xOf(p.barIndex);
+        final py = math.max(topPad + 5, yOf(p.price) - 4);
+        final path = Path()
+          ..moveTo(cx, py)
+          ..lineTo(cx - 3.5, py - 5.5)
+          ..lineTo(cx + 3.5, py - 5.5)
+          ..close();
+        canvas.drawPath(path, highTriPaint);
+      }
+      final lowTriPaint = Paint()..color = QuantTheme.positive;
+      for (final p in wfLowPts) {
+        final cx = xOf(p.barIndex);
+        final py = math.min(topPad + pricePaneH - 5, yOf(p.price) + 4);
+        final path = Path()
+          ..moveTo(cx, py)
+          ..lineTo(cx - 3.5, py + 5.5)
+          ..lineTo(cx + 3.5, py + 5.5)
+          ..close();
+        canvas.drawPath(path, lowTriPaint);
+      }
+    }
+
+    // 6. Session VWAP + 6 EMA + 9 EMA
     if (showVwap) {
       _drawLineSeries(canvas, vwap, xOf, yOf, const Color(0xFF9333EA), 1.7);
     }
@@ -823,7 +951,7 @@ class _OptionPremiumChartPainter extends CustomPainter {
       _drawLineSeries(canvas, ema9, xOf, yOf, const Color(0xFFD97706), 1.35);
     }
 
-    // 7. Live LTP horizontal dotted marker + right-axis LTP pill
+    // 7. Live LTP horizontal dotted marker + right-axis pill
     if (liveLtp >= minP && liveLtp <= maxP) {
       final ly = yOf(liveLtp);
       _drawDashedHLine(
@@ -839,18 +967,13 @@ class _OptionPremiumChartPainter extends CustomPainter {
         canvas,
         plotW,
         ly,
-        liveLtp.toStringAsFixed(1),
+        liveLtp >= 1000 ? liveLtp.toStringAsFixed(0) : liveLtp.toStringAsFixed(1),
         QuantTheme.headerNavy,
       );
     }
 
-    // 8. Bottom Time Axis Labels (3 evenly spaced IST timestamps)
-    final labelIdxs = <int>{
-      0,
-      bars.length ~/ 2,
-      bars.length - 1,
-    }.toList()
-      ..sort();
+    // 8. Bottom IST Time Axis Labels
+    final labelIdxs = <int>{0, bars.length ~/ 2, bars.length - 1}.toList()..sort();
     for (final li in labelIdxs) {
       final tStr = OptionPremiumChartMath.formatIstTime(bars[li].minuteBucketMs)
           .replaceAll(' IST', '');
@@ -864,7 +987,7 @@ class _OptionPremiumChartPainter extends CustomPainter {
       );
     }
 
-    // 9. Interactive Crosshair (Vertical + Horizontal snapped to touched candle close)
+    // 9. Interactive Crosshair
     if (touchedIdx >= 0 && touchedIdx < bars.length) {
       final cx = xOf(touchedIdx);
       final cy = yOf(bars[touchedIdx].close);
@@ -873,16 +996,13 @@ class _OptionPremiumChartPainter extends CustomPainter {
         ..strokeWidth = 0.9;
       canvas.drawLine(Offset(cx, topPad), Offset(cx, size.height - bottomAxisH), crossPaint);
       canvas.drawLine(Offset(0, cy), Offset(plotW, cy), crossPaint);
-      canvas.drawCircle(
-        Offset(cx, cy),
-        3.2,
-        Paint()..color = QuantTheme.headerNavy,
-      );
+      canvas.drawCircle(Offset(cx, cy), 3.2, Paint()..color = QuantTheme.headerNavy);
+      final cVal = bars[touchedIdx].close;
       _drawRightTag(
         canvas,
         plotW,
         cy,
-        bars[touchedIdx].close.toStringAsFixed(1),
+        cVal >= 1000 ? cVal.toStringAsFixed(0) : cVal.toStringAsFixed(1),
         const Color(0xFF334155),
       );
     }
@@ -950,11 +1070,11 @@ class _OptionPremiumChartPainter extends CustomPainter {
     Color bg,
   ) {
     final rect = RRect.fromRectAndRadius(
-      Rect.fromLTWH(plotW + 1, y - 7, 48, 14),
+      Rect.fromLTWH(plotW + 1, y - 7, 50, 14),
       const Radius.circular(3),
     );
     canvas.drawRRect(rect, Paint()..color = bg);
-    _drawText(canvas, text, Offset(plotW + 3.5, y - 5), Colors.white, 7.6,
+    _drawText(canvas, text, Offset(plotW + 3.5, y - 5), Colors.white, 7.5,
         weight: FontWeight.w800);
   }
 

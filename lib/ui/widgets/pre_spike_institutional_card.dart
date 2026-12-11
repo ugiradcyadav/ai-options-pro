@@ -5,6 +5,7 @@ import '../../data/market_data_engine.dart';
 import '../../engine/kronos_mini_engine.dart';
 import '../../engine/pre_spike_institutional_engine.dart';
 import '../theme/quant_theme.dart';
+import 'kronos_history_sheet.dart';
 import 'quick_trade_popup.dart';
 
 class PreSpikeInstitutionalCard extends StatelessWidget {
@@ -156,11 +157,36 @@ class PreSpikeInstitutionalCard extends StatelessWidget {
                           style: QuantTheme.heading(size: 11.5),
                         ),
                       ),
-                      QuantBadge(
-                        text: (cal.directionalScored1m + cal.directionalScored5m) > 0
-                            ? 'DIR 1m ${cal.directionalScored1m > 0 ? "${cal.directionalHitRate1mPct.toStringAsFixed(0)}%" : "--"} | 5m ${cal.directionalScored5m > 0 ? "${cal.directionalHitRate5mPct.toStringAsFixed(0)}%" : "--"}'
-                            : 'DIR SCORING (${cal.totalScored})',
-                        color: QuantTheme.headerNavy,
+                      Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          GestureDetector(
+                            onTap: () => KronosHistorySheet.show(context, index: index),
+                            child: Container(
+                              margin: const EdgeInsets.only(right: 5),
+                              padding: const EdgeInsets.symmetric(
+                                  horizontal: 6, vertical: 3),
+                              decoration: BoxDecoration(
+                                color: QuantTheme.headerNavy,
+                                borderRadius: BorderRadius.circular(5),
+                              ),
+                              child: Text(
+                                'HISTORY',
+                                style: QuantTheme.mono(
+                                  size: 8.2,
+                                  color: Colors.white,
+                                  weight: FontWeight.w800,
+                                ),
+                              ),
+                            ),
+                          ),
+                          QuantBadge(
+                            text: (cal.directionalScored1m + cal.directionalScored5m) > 0
+                                ? 'DIR 1m ${cal.directionalScored1m > 0 ? "${cal.directionalHitRate1mPct.toStringAsFixed(0)}%" : "--"} | 5m ${cal.directionalScored5m > 0 ? "${cal.directionalHitRate5mPct.toStringAsFixed(0)}%" : "--"}'
+                                : 'DIR SCORING (${cal.totalScored})',
+                            color: QuantTheme.headerNavy,
+                          ),
+                        ],
                       ),
                     ],
                   ),
