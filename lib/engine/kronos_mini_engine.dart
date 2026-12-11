@@ -1179,52 +1179,71 @@ class KronosMiniEngine {
         optionType: 'SPOT',
         limit: 260,
       );
-      final latestTs = await ForeverDatabase.instance
-          .getLatestSpotBarTimestampMs(index.label);
-      final gapMs = latestTs > 0 ? (nowMs - latestTs) : 999999999;
+      final spotContractId = 'SPOT_${index.dhanSymbol}';
+      final win = ExpiryHistoricalBackfillEngine.buildIstDateWindow(
+        tradingDaysBack: 2,
+      );
+      final reqFromMs = ExpiryHistoricalBackfillEngine.parseIstQueryTimeToMs(win.fromIst);
+      final reqToMs = ExpiryHistoricalBackfillEngine.parseIstQueryTimeToMs(win.toIst);
+      final wms = await ForeverDatabase.instance.getBatchContractWatermarks([spotContractId]);
+      final wm = wms[spotContractId];
+      final incWins = ExpiryHistoricalBackfillEngine.computeIncrementalFetchWindows(
+        reqFromMs: reqFromMs,
+        reqToMs: reqToMs,
+        storedMinTsMs: wm?.minTsMs,
+        storedMaxTsMs: wm?.maxTsMs,
+        storedCount: wm?.count ?? 0,
+        upToDateToleranceMs: force ? 60000 : 120000,
+      );
 
-      if (AngelSmartApiEngine.instance.hasValidJwt &&
-          (force || spotBars.length < 180 || gapMs > 120000)) {
-        final win = ExpiryHistoricalBackfillEngine.buildIstDateWindow(
-          tradingDaysBack: 2,
-        );
-        final rawSpot =
-            await AngelSmartApiEngine.instance.fetchHistoricalCandlesRange1m(
-          exchange: index.spotExchange,
-          symbolToken: ExpiryHistoricalBackfillEngine.spotTokenForIndex(index),
-          fromDateIst: win.fromIst,
-          toDateIst: win.toIst,
-        );
-        final parsed =
-            ExpiryHistoricalBackfillEngine.parseAngelCandleRows(rawSpot);
-        if (parsed.isNotEmpty) {
-          final activeExp =
-              MarketDataEngine.instance.selectedExpiry[index] ?? '';
-          final toSave = parsed.map((s) {
+      if (AngelSmartApiEngine.instance.hasValidJwt && incWins.isNotEmpty) {
+        final activeExp =
+            MarketDataEngine.instance.selectedExpiry[index] ?? '';
+        for (final iw in incWins) {
+          final rawSpot =
+              await AngelSmartApiEngine.instance.fetchHistoricalCandlesRange1m(
+            exchange: index.spotExchange,
+            symbolToken: ExpiryHistoricalBackfillEngine.spotTokenForIndex(index),
+            fromDateIst: iw.fromIst,
+            toDateIst: iw.toIst,
+          );
+          final parsed =
+              ExpiryHistoricalBackfillEngine.parseAngelCandleRows(rawSpot).where((s) {
             final bMs = (s.timestampMs ~/ 60000) * 60000;
-            return OneMinEnrichedBar(
-              timestampMs: bMs,
-              contractId: 'SPOT_${index.dhanSymbol}',
-              indexName: index.label,
-              expiry: activeExp,
-              strike: 0,
-              optionType: 'SPOT',
-              strikeOffset: 0,
-              underlyingSpot: s.close,
-              open: s.open,
-              high: s.high,
-              low: s.low,
-              close: s.close,
-              intervalVolume: s.volume,
-              absoluteOi: 0,
-              delta: 1.0,
-              gamma: 0.0,
-              theta: 0.0,
-              vega: 0.0,
-            );
+            if (wm != null && wm.count > 0 && bMs >= wm.minTsMs && bMs <= wm.maxTsMs) {
+              return false;
+            }
+            return true;
           }).toList();
-          newlyInserted =
-              await ForeverDatabase.instance.insertHistoricalBarsIfMissing(toSave);
+          if (parsed.isNotEmpty) {
+            final toSave = parsed.map((s) {
+              final bMs = (s.timestampMs ~/ 60000) * 60000;
+              return OneMinEnrichedBar(
+                timestampMs: bMs,
+                contractId: spotContractId,
+                indexName: index.label,
+                expiry: activeExp,
+                strike: 0,
+                optionType: 'SPOT',
+                strikeOffset: 0,
+                underlyingSpot: s.close,
+                open: s.open,
+                high: s.high,
+                low: s.low,
+                close: s.close,
+                intervalVolume: s.volume,
+                absoluteOi: 0,
+                delta: 1.0,
+                gamma: 0.0,
+                theta: 0.0,
+                vega: 0.0,
+              );
+            }).toList();
+            newlyInserted += await ForeverDatabase.instance
+                .insertHistoricalBarsIfMissing(toSave);
+          }
+        }
+        if (newlyInserted > 0) {
           spotBars = await ForeverDatabase.instance.getRecentBars(
             indexName: index.label,
             optionType: 'SPOT',

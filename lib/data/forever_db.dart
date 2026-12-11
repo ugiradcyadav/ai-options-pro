@@ -1668,4 +1668,70 @@ class ForeverDatabase {
       return 0;
     }
   }
+
+  /// Returns stored [minTsMs, maxTsMs, count] watermark per contractId from `one_min_bars`
+  /// in a single indexed SQL query so backfill & spot catch-up NEVER re-fetch stored candles.
+  Future<Map<String, ({int minTsMs, int maxTsMs, int count})>> getBatchContractWatermarks(
+    List<String> contractIds,
+  ) async {
+    final clean = contractIds.where((c) => c.trim().isNotEmpty).toSet().toList();
+    if (clean.isEmpty) return const {};
+    try {
+      final db = await database;
+      final out = <String, ({int minTsMs, int maxTsMs, int count})>{};
+      // Chunk IN (...) clause safely at 200 items per query
+      for (int i = 0; i < clean.length; i += 200) {
+        final chunk = clean.sublist(i, i + 200 > clean.length ? clean.length : i + 200);
+        final placeholders = List.filled(chunk.length, '?').join(',');
+        final rows = await db.rawQuery(
+          'SELECT contract_id, MIN(timestamp_ms) AS min_ts, MAX(timestamp_ms) AS max_ts, COUNT(*) AS cnt '
+          'FROM one_min_bars WHERE contract_id IN ($placeholders) GROUP BY contract_id',
+          chunk,
+        );
+        for (final r in rows) {
+          final cid = (r['contract_id'] ?? '').toString();
+          if (cid.isEmpty) continue;
+          out[cid] = (
+            minTsMs: (r['min_ts'] as num?)?.toInt() ?? 0,
+            maxTsMs: (r['max_ts'] as num?)?.toInt() ?? 0,
+            count: (r['cnt'] as num?)?.toInt() ?? 0,
+          );
+        }
+      }
+      return out;
+    } catch (_err, _st) {
+      AppErrorLogger.record('forever_db', _err, _st);
+      return const {};
+    }
+  }
+
+  /// Loads stored 1-minute SPOT closes in [fromMs, toMs] for [indexName] to align incremental
+  /// option candles without re-fetching already stored spot bars from Angel One.
+  Future<Map<int, double>> loadSpotClosesInRange({
+    required String indexName,
+    required int fromMs,
+    required int toMs,
+  }) async {
+    try {
+      final db = await database;
+      final rows = await db.query(
+        'one_min_bars',
+        columns: ['timestamp_ms', 'close'],
+        where: "index_name = ? AND option_type = 'SPOT' AND timestamp_ms >= ? AND timestamp_ms <= ?",
+        whereArgs: [indexName, fromMs, toMs],
+      );
+      final out = <int, double>{};
+      for (final r in rows) {
+        final ts = (r['timestamp_ms'] as num?)?.toInt() ?? 0;
+        final c = (r['close'] as num?)?.toDouble() ?? 0.0;
+        if (ts > 0 && c > 0) {
+          out[(ts ~/ 60000) * 60000] = c;
+        }
+      }
+      return out;
+    } catch (_err, _st) {
+      AppErrorLogger.record('forever_db', _err, _st);
+      return const {};
+    }
+  }
 }

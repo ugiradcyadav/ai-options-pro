@@ -2124,4 +2124,60 @@ void main() {
       expect(restored.nativeForecast?.predClose, closeTo(25702.5, 0.1));
     });
   });
+
+  group('Step 13: Smart Incremental Candle Fetcher (Watermark Delta, Zero Re-Fetch)', () {
+    test('Skips already up-to-date contracts with 0 fetch windows & fetches ONLY new tail delta after 1 hour', () {
+      final fromMs = ExpiryHistoricalBackfillEngine.parseIstQueryTimeToMs('2026-12-07 09:15');
+      final storedMax1225 = ExpiryHistoricalBackfillEngine.parseIstQueryTimeToMs('2026-12-11 12:25');
+      final now1226 = ExpiryHistoricalBackfillEngine.parseIstQueryTimeToMs('2026-12-11 12:26');
+      final now1325 = ExpiryHistoricalBackfillEngine.parseIstQueryTimeToMs('2026-12-11 13:25');
+
+      // 1) Already stored up to 12:25 & requested up to 12:26 (1m diff < 2m tolerance) => 0 API calls!
+      final noneNeeded = ExpiryHistoricalBackfillEngine.computeIncrementalFetchWindows(
+        reqFromMs: fromMs,
+        reqToMs: now1226,
+        storedMinTsMs: fromMs,
+        storedMaxTsMs: storedMax1225,
+        storedCount: 1500,
+      );
+      expect(noneNeeded, isEmpty);
+
+      // 2) 1 hour later (13:25 IST) => fetches ONLY 12:26 -> 13:25 (never re-fetches 5 days!)
+      final tailOnly = ExpiryHistoricalBackfillEngine.computeIncrementalFetchWindows(
+        reqFromMs: fromMs,
+        reqToMs: now1325,
+        storedMinTsMs: fromMs,
+        storedMaxTsMs: storedMax1225,
+        storedCount: 1500,
+      );
+      expect(tailOnly.length, equals(1));
+      expect(tailOnly.first.kind, equals('NEW_DELTA'));
+      expect(tailOnly.first.fromIst, equals('2026-12-11 12:26'));
+      expect(tailOnly.first.toIst, equals('2026-12-11 13:25'));
+
+      // 3) User previously had Today only, now asks for 5d => fetches ONLY older gap + new delta (skips middle!)
+      final todayOpen = ExpiryHistoricalBackfillEngine.parseIstQueryTimeToMs('2026-12-11 09:15');
+      final bothGaps = ExpiryHistoricalBackfillEngine.computeIncrementalFetchWindows(
+        reqFromMs: fromMs,
+        reqToMs: now1325,
+        storedMinTsMs: todayOpen,
+        storedMaxTsMs: storedMax1225,
+        storedCount: 190,
+      );
+      expect(bothGaps.length, equals(2));
+      expect(bothGaps[0].kind, equals('OLDER_GAP'));
+      expect(bothGaps[0].fromIst, equals('2026-12-07 09:15'));
+      expect(bothGaps[0].toIst, equals('2026-12-11 09:14'));
+      expect(bothGaps[1].kind, equals('NEW_DELTA'));
+      expect(bothGaps[1].fromIst, equals('2026-12-11 12:26'));
+      expect(bothGaps[1].toIst, equals('2026-12-11 13:25'));
+    });
+
+    test('formatIstQueryTime & parseIstQueryTimeToMs round-trip exact IST minute timestamps', () {
+      const s = '2026-12-11 13:25';
+      final ms = ExpiryHistoricalBackfillEngine.parseIstQueryTimeToMs(s);
+      expect(ms, greaterThan(0));
+      expect(ExpiryHistoricalBackfillEngine.formatIstQueryTime(ms), equals(s));
+    });
+  });
 }

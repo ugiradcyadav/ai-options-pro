@@ -109,7 +109,7 @@ class _ExpiryBackfillSheetBodyState extends State<_ExpiryBackfillSheetBody> {
                     ],
                   ),
                   Text(
-                    'Downloads 1-minute OHLCV + reconstructs Black-Scholes IV/Greeks for chosen expiry & strikes. Safely merges without overwriting live OI bars.',
+                    'SMART INCREMENTAL SYNC: Checks stored SQLite watermarks per strike, skips already-stored candles (0 duplicate calls), and fetches ONLY new/missing 1m bars + BS Greeks.',
                     style: QuantTheme.label(size: 10.5),
                   ),
                   const SizedBox(height: 10),
@@ -374,7 +374,7 @@ class _ExpiryBackfillSheetBodyState extends State<_ExpiryBackfillSheetBody> {
                             label: Text(
                               prog.isRunning
                                   ? 'Downloading 1m History...'
-                                  : 'FETCH CURRENT EXPIRY 1M HISTORY',
+                                  : 'SMART SYNC MISSING 1M CANDLES',
                               style: QuantTheme.heading(
                                   size: 12, color: Colors.white),
                             ),

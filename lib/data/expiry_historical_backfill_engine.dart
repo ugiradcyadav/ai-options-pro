@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:math' as math;
 import 'package:flutter/foundation.dart';
 import '../core/app_error_logger.dart';
@@ -14,6 +15,7 @@ class BackfillProgressSnapshot {
   final bool isRunning;
   final int completedContracts;
   final int totalContracts;
+  final int skippedContracts;
   final int spotBarsSaved;
   final int optionBarsSaved;
   final int deltaCandlesSaved;
@@ -25,6 +27,7 @@ class BackfillProgressSnapshot {
     required this.isRunning,
     required this.completedContracts,
     required this.totalContracts,
+    this.skippedContracts = 0,
     required this.spotBarsSaved,
     required this.optionBarsSaved,
     required this.deltaCandlesSaved,
@@ -40,11 +43,13 @@ class BackfillProgressSnapshot {
     isRunning: false,
     completedContracts: 0,
     totalContracts: 0,
+    skippedContracts: 0,
     spotBarsSaved: 0,
     optionBarsSaved: 0,
     deltaCandlesSaved: 0,
     currentLabel: '',
-    summaryMessage: 'Select index, current expiry, strike band & lookback days to backfill 1m data.',
+    summaryMessage:
+        'Smart Incremental Mode: Automatically skips stored ranges and fetches ONLY missing/new 1m candles.',
   );
 }
 
@@ -66,14 +71,39 @@ class ParsedHistoricalCandle {
   });
 }
 
-/// Downloads historical 1-minute candles for the chosen Index, Current Expiry & Strikes
-/// from Angel One SmartAPI, aligns each option candle with real Index Spot 1m close,
-/// reconstructs Black-Scholes IV & Greeks (Delta/Gamma/Theta/Vega), and safely merges
-/// into SQLite without overwriting live-recorded OI bars.
+class IncrementalFetchWindow {
+  final int fromMs;
+  final int toMs;
+  final String fromIst;
+  final String toIst;
+  final String kind; // 'FULL' | 'NEW_DELTA' | 'OLDER_GAP'
+
+  const IncrementalFetchWindow({
+    required this.fromMs,
+    required this.toMs,
+    required this.fromIst,
+    required this.toIst,
+    required this.kind,
+  });
+
+  String get shortLabel {
+    final fShort = fromIst.length >= 16 ? fromIst.substring(5, 16) : fromIst;
+    final tShort = toIst.length >= 16 ? toIst.substring(11, 16) : toIst;
+    return '$fShort -> $tShort';
+  }
+}
+
+/// Smart Incremental Historical 1m Backfill Engine:
+/// - Queries SQLite watermarks (`min_ts`, `max_ts`) before making ANY Angel One API call
+/// - NEVER re-fetches already stored candles (skips up-to-date contracts with 0 API calls)
+/// - Fetches ONLY new candles strictly after `max_ts + 1m` (and older missing days only if lookback expanded)
+/// - Reconstructs Black-Scholes IV & Greeks using stored + newly fetched Spot alignment
 class ExpiryHistoricalBackfillEngine {
   static final ExpiryHistoricalBackfillEngine instance =
       ExpiryHistoricalBackfillEngine._();
   ExpiryHistoricalBackfillEngine._();
+
+  static const String _kHeadFloorStateKey = 'backfill_head_floors_v1';
 
   final ValueNotifier<BackfillProgressSnapshot> progressNotifier =
       ValueNotifier<BackfillProgressSnapshot>(BackfillProgressSnapshot.idle);
@@ -97,6 +127,28 @@ class ExpiryHistoricalBackfillEngine {
     }
   }
 
+  /// Formats UTC epoch ms into Angel One IST query format `'YYYY-MM-DD HH:MM'`.
+  static String formatIstQueryTime(int epochUtcMs) {
+    final ist = DateTime.fromMillisecondsSinceEpoch(epochUtcMs, isUtc: true)
+        .add(const Duration(hours: 5, minutes: 30));
+    String two(int n) => n.toString().padLeft(2, '0');
+    return '${ist.year}-${two(ist.month)}-${two(ist.day)} ${two(ist.hour)}:${two(ist.minute)}';
+  }
+
+  /// Parses Angel One IST query `'YYYY-MM-DD HH:MM'` into exact UTC epoch ms.
+  static int parseIstQueryTimeToMs(String istQuery) {
+    final clean = istQuery.trim();
+    final m = RegExp(r'^(\d{4})-(\d{2})-(\d{2})\s+(\d{2}):(\d{2})').firstMatch(clean);
+    if (m == null) return 0;
+    final y = int.parse(m.group(1)!);
+    final mo = int.parse(m.group(2)!);
+    final d = int.parse(m.group(3)!);
+    final hh = int.parse(m.group(4)!);
+    final mm = int.parse(m.group(5)!);
+    final istAsUtc = DateTime.utc(y, mo, d, hh, mm);
+    return istAsUtc.subtract(const Duration(hours: 5, minutes: 30)).millisecondsSinceEpoch;
+  }
+
   /// Builds IST [fromDateIst, toDateIst] strings spanning [tradingDaysBack] weekday sessions.
   static ({String fromIst, String toIst}) buildIstDateWindow({
     required int tradingDaysBack,
@@ -106,12 +158,14 @@ class ExpiryHistoricalBackfillEngine {
         .add(const Duration(hours: 5, minutes: 30));
     String two(int n) => n.toString().padLeft(2, '0');
 
-    var cursor = DateTime.utc(nowIst.year, nowIst.month, nowIst.day);
-    // If weekend, roll back to Friday
-    while (cursor.weekday == DateTime.saturday || cursor.weekday == DateTime.sunday) {
-      cursor = cursor.subtract(const Duration(days: 1));
+    var endDay = DateTime.utc(nowIst.year, nowIst.month, nowIst.day);
+    final bool isWeekend =
+        endDay.weekday == DateTime.saturday || endDay.weekday == DateTime.sunday;
+    while (endDay.weekday == DateTime.saturday || endDay.weekday == DateTime.sunday) {
+      endDay = endDay.subtract(const Duration(days: 1));
     }
 
+    var cursor = endDay;
     int counted = 1;
     final targetDays = tradingDaysBack.clamp(1, 15).toInt();
     while (counted < targetDays) {
@@ -123,15 +177,85 @@ class ExpiryHistoricalBackfillEngine {
 
     final fromStr =
         '${cursor.year}-${two(cursor.month)}-${two(cursor.day)} 09:15';
-    final endHour = (nowIst.hour < 9 || (nowIst.hour == 9 && nowIst.minute < 16))
-        ? 15
-        : math.min(15, nowIst.hour);
-    final endMin = (nowIst.hour >= 15 && nowIst.minute > 30)
+    final bool beforeOpenOrWeekend =
+        isWeekend || nowIst.hour < 9 || (nowIst.hour == 9 && nowIst.minute < 16);
+    final endHour = beforeOpenOrWeekend ? 15 : math.min(15, nowIst.hour);
+    final endMin = beforeOpenOrWeekend
         ? 30
-        : ((nowIst.hour < 9 || (nowIst.hour == 9 && nowIst.minute < 16)) ? 30 : nowIst.minute);
+        : ((nowIst.hour >= 15 && nowIst.minute > 30) ? 30 : nowIst.minute);
     final toStr =
-        '${nowIst.year}-${two(nowIst.month)}-${two(nowIst.day)} ${two(endHour)}:${two(endMin)}';
+        '${endDay.year}-${two(endDay.month)}-${two(endDay.day)} ${two(endHour)}:${two(endMin)}';
     return (fromIst: fromStr, toIst: toStr);
+  }
+
+  /// Pure Smart Incremental Window Planner (unit-tested):
+  /// Given requested [reqFromMs, reqToMs] and SQLite's stored [storedMinTsMs, storedMaxTsMs, storedCount]
+  /// (plus optional cached [fetchedHeadFloorMs] so holidays/newly-listed strikes aren't re-queried),
+  /// returns ONLY the missing time ranges to fetch — returns empty list when already up-to-date!
+  static List<IncrementalFetchWindow> computeIncrementalFetchWindows({
+    required int reqFromMs,
+    required int reqToMs,
+    required int? storedMinTsMs,
+    required int? storedMaxTsMs,
+    required int storedCount,
+    int? fetchedHeadFloorMs,
+    int upToDateToleranceMs = 120000, // 2m tolerance for current forming candle
+    int headToleranceMs = 600000, // 10m tolerance for open alignment
+  }) {
+    if (reqFromMs <= 0 || reqToMs <= reqFromMs) return const [];
+
+    if (storedCount <= 0 ||
+        storedMinTsMs == null ||
+        storedMaxTsMs == null ||
+        storedMinTsMs <= 0 ||
+        storedMaxTsMs <= 0) {
+      return [
+        IncrementalFetchWindow(
+          fromMs: reqFromMs,
+          toMs: reqToMs,
+          fromIst: formatIstQueryTime(reqFromMs),
+          toIst: formatIstQueryTime(reqToMs),
+          kind: 'FULL',
+        ),
+      ];
+    }
+
+    final windows = <IncrementalFetchWindow>[];
+
+    // 1. Check if older head history is missing (e.g. user previously fetched 1d and now wants 5d)
+    final effectiveFloor = (fetchedHeadFloorMs != null &&
+            fetchedHeadFloorMs > 0 &&
+            fetchedHeadFloorMs < storedMinTsMs)
+        ? fetchedHeadFloorMs
+        : storedMinTsMs;
+    if ((effectiveFloor - reqFromMs) >= headToleranceMs) {
+      final headEndMs = storedMinTsMs - 60000;
+      if (headEndMs > reqFromMs) {
+        windows.add(IncrementalFetchWindow(
+          fromMs: reqFromMs,
+          toMs: headEndMs,
+          fromIst: formatIstQueryTime(reqFromMs),
+          toIst: formatIstQueryTime(headEndMs),
+          kind: 'OLDER_GAP',
+        ));
+      }
+    }
+
+    // 2. Check if newer tail candles exist strictly AFTER storedMaxTsMs (e.g. 1 hour since last fetch)
+    if ((reqToMs - storedMaxTsMs) >= upToDateToleranceMs) {
+      final tailStartMs = storedMaxTsMs + 60000;
+      if (reqToMs >= tailStartMs) {
+        windows.add(IncrementalFetchWindow(
+          fromMs: tailStartMs,
+          toMs: reqToMs,
+          fromIst: formatIstQueryTime(tailStartMs),
+          toIst: formatIstQueryTime(reqToMs),
+          kind: 'NEW_DELTA',
+        ));
+      }
+    }
+
+    return windows;
   }
 
   /// Parses raw Angel One getCandleData rows `[timestampIso, open, high, low, close, volume]`.
@@ -263,7 +387,47 @@ class ExpiryHistoricalBackfillEngine {
     return (bars: bars, deltas: deltas);
   }
 
-  /// Runs interactive backfill for [index], [expiryIso], and either [customStrikes] or [halfWindowStrikes] around [spot].
+  Future<Map<String, int>> _loadHeadFloorCache() async {
+    try {
+      final raw = await ForeverDatabase.instance.loadMlCalibrationState(_kHeadFloorStateKey);
+      if (raw == null || raw.isEmpty) return {};
+      final decoded = jsonDecode(raw);
+      if (decoded is Map) {
+        final out = <String, int>{};
+        decoded.forEach((k, v) {
+          final iv = (v as num?)?.toInt();
+          if (iv != null && iv > 0) out[k.toString()] = iv;
+        });
+        return out;
+      }
+    } catch (_err, _st) {
+      AppErrorLogger.record('expiry_historical_backfill', _err, _st);
+    }
+    return {};
+  }
+
+  Future<void> _saveHeadFloorCache(Map<String, int> cache) async {
+    try {
+      // Keep cache bounded to most recent 400 contracts
+      final trimmed = Map<String, int>.from(cache);
+      if (trimmed.length > 400) {
+        final keys = trimmed.keys.toList();
+        for (final k in keys.take(trimmed.length - 400)) {
+          trimmed.remove(k);
+        }
+      }
+      await ForeverDatabase.instance.saveMlCalibrationState(
+        stateKey: _kHeadFloorStateKey,
+        payloadJson: jsonEncode(trimmed),
+        updatedAtMs: DateTime.now().millisecondsSinceEpoch,
+      );
+    } catch (_err, _st) {
+      AppErrorLogger.record('expiry_historical_backfill', _err, _st);
+    }
+  }
+
+  /// Runs SMART INCREMENTAL backfill for [index], [expiryIso] & chosen strikes:
+  /// Checks SQLite watermarks first so already-stored data is NEVER re-downloaded.
   Future<BackfillProgressSnapshot> runCurrentExpiryBackfill({
     required UnderlyingIndex index,
     required String expiryIso,
@@ -283,6 +447,7 @@ class ExpiryHistoricalBackfillEngine {
         isRunning: true,
         completedContracts: 0,
         totalContracts: 0,
+        skippedContracts: 0,
         spotBarsSaved: 0,
         optionBarsSaved: 0,
         deltaCandlesSaved: 0,
@@ -292,7 +457,6 @@ class ExpiryHistoricalBackfillEngine {
       await master.loadOrRefreshMaster();
     }
 
-    // Resolve target contracts (CE + PE for each chosen strike)
     final contracts = <ResolvedContract>[];
     if (customStrikes != null && customStrikes.isNotEmpty) {
       for (final st in customStrikes) {
@@ -325,6 +489,7 @@ class ExpiryHistoricalBackfillEngine {
         isRunning: false,
         completedContracts: 0,
         totalContracts: 0,
+        skippedContracts: 0,
         spotBarsSaved: 0,
         optionBarsSaved: 0,
         deltaCandlesSaved: 0,
@@ -338,8 +503,12 @@ class ExpiryHistoricalBackfillEngine {
     }
 
     final win = buildIstDateWindow(tradingDaysBack: tradingDaysBack);
+    final reqFromMs = parseIstQueryTimeToMs(win.fromIst);
+    final reqToMs = parseIstQueryTimeToMs(win.toIst);
+    final spotContractId = 'SPOT_${index.dhanSymbol}';
     final total = contracts.length;
     int done = 0;
+    int skipped = 0;
     int spotSaved = 0;
     int optBarsSaved = 0;
     int deltaSaved = 0;
@@ -348,107 +517,208 @@ class ExpiryHistoricalBackfillEngine {
       isRunning: true,
       completedContracts: 0,
       totalContracts: total,
+      skippedContracts: 0,
       spotBarsSaved: 0,
       optionBarsSaved: 0,
       deltaCandlesSaved: 0,
-      currentLabel: 'Fetching ${index.label} Spot 1m (${win.fromIst} -> ${win.toIst})...',
-      summaryMessage: 'Downloading index spot history...',
+      currentLabel: 'Checking SQLite watermarks for $total contracts...',
+      summaryMessage: 'Scanning already-stored candles so nothing is re-fetched...',
     );
 
     try {
-      // 1. Fetch Index Spot 1m candles first so every option candle has exact spot alignment
-      final spotToken = spotTokenForIndex(index);
-      final rawSpot = await AngelSmartApiEngine.instance.fetchHistoricalCandlesRange1m(
-        exchange: index.spotExchange,
-        symbolToken: spotToken,
-        fromDateIst: win.fromIst,
-        toDateIst: win.toIst,
+      // 0. Single batch SQLite watermark audit for Spot + all selected contracts
+      final allIds = <String>[spotContractId, ...contracts.map((c) => c.securityId)];
+      final watermarks = await ForeverDatabase.instance.getBatchContractWatermarks(allIds);
+      final headFloors = await _loadHeadFloorCache();
+      bool headFloorsDirty = false;
+
+      // 1. Smart Incremental Index Spot 1m fetch (ONLY missing gap / new delta!)
+      final spotWm = watermarks[spotContractId];
+      final spotWindows = computeIncrementalFetchWindows(
+        reqFromMs: reqFromMs,
+        reqToMs: reqToMs,
+        storedMinTsMs: spotWm?.minTsMs,
+        storedMaxTsMs: spotWm?.maxTsMs,
+        storedCount: spotWm?.count ?? 0,
+        fetchedHeadFloorMs: headFloors[spotContractId],
       );
-      final parsedSpot = parseAngelCandleRows(rawSpot);
-      final spotByMinute = <int, double>{};
-      final spotBars = <OneMinEnrichedBar>[];
-      for (final s in parsedSpot) {
-        final bMs = (s.timestampMs ~/ 60000) * 60000;
-        spotByMinute[bMs] = s.close;
-        spotBars.add(OneMinEnrichedBar(
-          timestampMs: bMs,
-          contractId: 'SPOT_${index.dhanSymbol}',
-          indexName: index.label,
-          expiry: expiryIso,
-          strike: 0,
-          optionType: 'SPOT',
-          strikeOffset: 0,
-          underlyingSpot: s.close,
-          open: s.open,
-          high: s.high,
-          low: s.low,
-          close: s.close,
-          intervalVolume: s.volume,
-          absoluteOi: 0,
-          delta: 1.0,
-          gamma: 0.0,
-          theta: 0.0,
-          vega: 0.0,
-        ));
-      }
-      if (spotBars.isNotEmpty) {
-        spotSaved = await ForeverDatabase.instance.insertHistoricalBarsIfMissing(spotBars);
-      }
 
-      // 2. Fetch each chosen CE/PE contract & reconstruct BS Greeks
-      for (final c in contracts) {
-        if (_cancelRequested) break;
-        progressNotifier.value = BackfillProgressSnapshot(
-          isRunning: true,
-          completedContracts: done,
-          totalContracts: total,
-          spotBarsSaved: spotSaved,
-          optionBarsSaved: optBarsSaved,
-          deltaCandlesSaved: deltaSaved,
-          currentLabel: 'Fetching ${c.tradingSymbol} (${done + 1}/$total)...',
-          summaryMessage: 'Backfilling $expiryIso strikes...',
-        );
+      final spotByMinute = await ForeverDatabase.instance.loadSpotClosesInRange(
+        indexName: index.label,
+        fromMs: reqFromMs - 3600000,
+        toMs: reqToMs + 3600000,
+      );
 
-        final rawOpt = await AngelSmartApiEngine.instance.fetchHistoricalCandlesRange1m(
-          exchange: c.exchangeSegment,
-          symbolToken: c.securityId,
-          fromDateIst: win.fromIst,
-          toDateIst: win.toIst,
-        );
-        final parsedOpt = parseAngelCandleRows(rawOpt);
-        if (parsedOpt.isNotEmpty) {
-          final series = buildEnrichedOptionSeries(
-            contract: c,
-            optionCandles: parsedOpt,
-            spotCloseByMinuteMs: spotByMinute,
-            fallbackSpot: spot,
+      if (spotWindows.isNotEmpty) {
+        final spotToken = spotTokenForIndex(index);
+        for (final sw in spotWindows) {
+          if (_cancelRequested) break;
+          progressNotifier.value = BackfillProgressSnapshot(
+            isRunning: true,
+            completedContracts: 0,
+            totalContracts: total,
+            skippedContracts: 0,
+            spotBarsSaved: spotSaved,
+            optionBarsSaved: 0,
+            deltaCandlesSaved: 0,
+            currentLabel: 'Spot ${sw.kind}: ${index.label} (${sw.shortLabel})...',
+            summaryMessage: 'Fetching ONLY missing ${index.label} Spot candles...',
           );
-          if (series.bars.isNotEmpty) {
-            optBarsSaved += await ForeverDatabase.instance
-                .insertHistoricalBarsIfMissing(series.bars);
+          final rawSpot = await AngelSmartApiEngine.instance.fetchHistoricalCandlesRange1m(
+            exchange: index.spotExchange,
+            symbolToken: spotToken,
+            fromDateIst: sw.fromIst,
+            toDateIst: sw.toIst,
+          );
+          final parsedSpot = parseAngelCandleRows(rawSpot);
+          final spotBars = <OneMinEnrichedBar>[];
+          for (final s in parsedSpot) {
+            final bMs = (s.timestampMs ~/ 60000) * 60000;
+            spotByMinute[bMs] = s.close;
+            if (spotWm != null &&
+                spotWm.count > 0 &&
+                bMs >= spotWm.minTsMs &&
+                bMs <= spotWm.maxTsMs) {
+              continue;
+            }
+            spotBars.add(OneMinEnrichedBar(
+              timestampMs: bMs,
+              contractId: spotContractId,
+              indexName: index.label,
+              expiry: expiryIso,
+              strike: 0,
+              optionType: 'SPOT',
+              strikeOffset: 0,
+              underlyingSpot: s.close,
+              open: s.open,
+              high: s.high,
+              low: s.low,
+              close: s.close,
+              intervalVolume: s.volume,
+              absoluteOi: 0,
+              delta: 1.0,
+              gamma: 0.0,
+              theta: 0.0,
+              vega: 0.0,
+            ));
           }
-          if (series.deltas.isNotEmpty) {
-            deltaSaved += await ForeverDatabase.instance
-                .insertOptionCandleDeltasIfMissing(series.deltas);
+          if (spotBars.isNotEmpty) {
+            spotSaved += await ForeverDatabase.instance.insertHistoricalBarsIfMissing(spotBars);
           }
         }
+        final prevFloor = headFloors[spotContractId];
+        if (prevFloor == null || reqFromMs < prevFloor) {
+          headFloors[spotContractId] = reqFromMs;
+          headFloorsDirty = true;
+        }
+      }
+
+      // 2. Smart Incremental Fetch per chosen CE/PE contract (skip up-to-date, fetch ONLY new delta!)
+      for (final c in contracts) {
+        if (_cancelRequested) break;
+        final wm = watermarks[c.securityId];
+        final fetchWins = computeIncrementalFetchWindows(
+          reqFromMs: reqFromMs,
+          reqToMs: reqToMs,
+          storedMinTsMs: wm?.minTsMs,
+          storedMaxTsMs: wm?.maxTsMs,
+          storedCount: wm?.count ?? 0,
+          fetchedHeadFloorMs: headFloors[c.securityId],
+        );
+
+        if (fetchWins.isEmpty) {
+          skipped++;
+          done++;
+          progressNotifier.value = BackfillProgressSnapshot(
+            isRunning: true,
+            completedContracts: done,
+            totalContracts: total,
+            skippedContracts: skipped,
+            spotBarsSaved: spotSaved,
+            optionBarsSaved: optBarsSaved,
+            deltaCandlesSaved: deltaSaved,
+            currentLabel: 'Up-to-date: ${c.tradingSymbol} (skipped $done/$total)',
+            summaryMessage: 'Smart Delta: Skipped $skipped already up-to-date...',
+          );
+          continue;
+        }
+
+        for (final fw in fetchWins) {
+          if (_cancelRequested) break;
+          progressNotifier.value = BackfillProgressSnapshot(
+            isRunning: true,
+            completedContracts: done,
+            totalContracts: total,
+            skippedContracts: skipped,
+            spotBarsSaved: spotSaved,
+            optionBarsSaved: optBarsSaved,
+            deltaCandlesSaved: deltaSaved,
+            currentLabel:
+                '${fw.kind} ${c.tradingSymbol} (${fw.shortLabel}) [${done + 1}/$total]',
+            summaryMessage:
+                'Fetching ONLY missing candles • Skipped $skipped up-to-date...',
+          );
+
+          final rawOpt = await AngelSmartApiEngine.instance.fetchHistoricalCandlesRange1m(
+            exchange: c.exchangeSegment,
+            symbolToken: c.securityId,
+            fromDateIst: fw.fromIst,
+            toDateIst: fw.toIst,
+          );
+          final parsedOpt = parseAngelCandleRows(rawOpt).where((bar) {
+            final bMs = (bar.timestampMs ~/ 60000) * 60000;
+            if (wm != null && wm.count > 0 && bMs >= wm.minTsMs && bMs <= wm.maxTsMs) {
+              return false; // Never re-insert already stored timestamp range
+            }
+            return true;
+          }).toList();
+
+          if (parsedOpt.isNotEmpty) {
+            final series = buildEnrichedOptionSeries(
+              contract: c,
+              optionCandles: parsedOpt,
+              spotCloseByMinuteMs: spotByMinute,
+              fallbackSpot: spot,
+            );
+            if (series.bars.isNotEmpty) {
+              optBarsSaved += await ForeverDatabase.instance
+                  .insertHistoricalBarsIfMissing(series.bars);
+            }
+            if (series.deltas.isNotEmpty) {
+              deltaSaved += await ForeverDatabase.instance
+                  .insertOptionCandleDeltasIfMissing(series.deltas);
+            }
+          }
+        }
+
+        final prevFloor = headFloors[c.securityId];
+        if (prevFloor == null || reqFromMs < prevFloor) {
+          headFloors[c.securityId] = reqFromMs;
+          headFloorsDirty = true;
+        }
         done++;
+      }
+
+      if (headFloorsDirty) {
+        await _saveHeadFloorCache(headFloors);
       }
 
       if (optBarsSaved > 0 || spotSaved > 0) {
         unawaited(AiRecalibrationEngine.instance.recalibrateFromForeverDb());
       }
 
+      final fetchedCnt = math.max(0, done - skipped);
       final finalSnap = BackfillProgressSnapshot(
         isRunning: false,
         completedContracts: done,
         totalContracts: total,
+        skippedContracts: skipped,
         spotBarsSaved: spotSaved,
         optionBarsSaved: optBarsSaved,
         deltaCandlesSaved: deltaSaved,
-        currentLabel: _cancelRequested ? 'Cancelled by user' : 'Completed',
+        currentLabel: _cancelRequested ? 'Cancelled by user' : 'Smart Sync Complete',
         summaryMessage:
-            '${_cancelRequested ? "Stopped" : "Backfill Complete"} ($expiryIso): +$spotSaved spot bars, +$optBarsSaved option bars, +$deltaSaved Greek delta candles across $done/$total contracts.',
+            '${_cancelRequested ? "Stopped" : "Smart Delta Complete"} ($expiryIso): Skipped $skipped up-to-date • Delta fetched $fetchedCnt/$total contracts (+$spotSaved spot, +$optBarsSaved opt bars, +$deltaSaved Greek deltas).',
       );
       progressNotifier.value = finalSnap;
       return finalSnap;
@@ -458,6 +728,7 @@ class ExpiryHistoricalBackfillEngine {
         isRunning: false,
         completedContracts: done,
         totalContracts: total,
+        skippedContracts: skipped,
         spotBarsSaved: spotSaved,
         optionBarsSaved: optBarsSaved,
         deltaCandlesSaved: deltaSaved,
