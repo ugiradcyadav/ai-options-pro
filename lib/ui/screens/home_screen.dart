@@ -15,6 +15,7 @@ import '../theme/quant_theme.dart';
 import '../widgets/data_health_chip.dart';
 import '../widgets/intel_layers_panel.dart';
 import '../widgets/buyer_edge_card.dart';
+import '../widgets/index_spot_chart_sheet.dart';
 import '../widgets/monthly_institutional_card.dart';
 import '../widgets/spot_candle_anomaly_card.dart';
 import '../widgets/pnl_streak_heatmap.dart';
@@ -200,7 +201,92 @@ class _HomeScreenState extends State<HomeScreen> {
             ),
             const SizedBox(height: 14),
 
-            SpotCandleAnomalyCard(report: appState.activeSpotAnomaly),
+            // Step 12: 1-Tap Clickable Index Spot Charts (WF25 • VWAP • 6/9E)
+            Container(
+              width: double.infinity,
+              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+              decoration: BoxDecoration(
+                color: QuantTheme.bgPanel,
+                borderRadius: BorderRadius.circular(10),
+                border: Border.all(color: QuantTheme.border),
+              ),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    'INDEX SPOT CHARTS (TAP FOR 1m/5m/15m • WF25 • VWAP)',
+                    style: QuantTheme.mono(
+                        size: 8.5,
+                        color: QuantTheme.textSecondary,
+                        weight: FontWeight.w800),
+                  ),
+                  const SizedBox(height: 6),
+                  Row(
+                    children: UnderlyingIndex.values.map((u) {
+                      final isSel = u == appState.selectedIndex;
+                      return Expanded(
+                        child: Padding(
+                          padding: const EdgeInsets.symmetric(horizontal: 2),
+                          child: InkWell(
+                            borderRadius: BorderRadius.circular(7),
+                            onTap: () => IndexSpotChartSheet.show(context, index: u),
+                            child: Container(
+                              padding: const EdgeInsets.symmetric(
+                                  horizontal: 4, vertical: 6),
+                              decoration: BoxDecoration(
+                                color: isSel
+                                    ? QuantTheme.headerNavy
+                                    : QuantTheme.bgMain,
+                                borderRadius: BorderRadius.circular(7),
+                                border: Border.all(
+                                  color: isSel
+                                      ? QuantTheme.headerNavy
+                                      : QuantTheme.border,
+                                ),
+                              ),
+                              child: Row(
+                                mainAxisAlignment: MainAxisAlignment.center,
+                                children: [
+                                  Icon(
+                                    Icons.candlestick_chart_rounded,
+                                    size: 12,
+                                    color: isSel
+                                        ? Colors.white
+                                        : QuantTheme.headerNavy,
+                                  ),
+                                  const SizedBox(width: 3),
+                                  Flexible(
+                                    child: Text(
+                                      u.dhanSymbol,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: QuantTheme.mono(
+                                        size: 8.6,
+                                        color: isSel
+                                            ? Colors.white
+                                            : QuantTheme.textPrimary,
+                                        weight: FontWeight.w800,
+                                      ),
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ),
+                          ),
+                        ),
+                      );
+                    }).toList(),
+                  ),
+                ],
+              ),
+            ),
+            const SizedBox(height: 10),
+            GestureDetector(
+              onTap: () => IndexSpotChartSheet.show(
+                context,
+                index: appState.selectedIndex,
+              ),
+              child: SpotCandleAnomalyCard(report: appState.activeSpotAnomaly),
+            ),
             const SizedBox(height: 10),
             BuyerEdgeCard(edge: appState.activeBuyerEdge),
             const SizedBox(height: 12),

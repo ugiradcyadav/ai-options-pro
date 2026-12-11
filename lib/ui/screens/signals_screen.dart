@@ -11,6 +11,7 @@ import '../../state/app_state.dart';
 import '../theme/quant_theme.dart';
 import '../widgets/why_trade_card.dart';
 import '../widgets/buyer_edge_card.dart';
+import '../widgets/index_spot_chart_sheet.dart';
 import '../widgets/pre_spike_institutional_card.dart';
 import '../widgets/spot_candle_anomaly_card.dart';
 import 'signal_details_screen.dart';
@@ -237,7 +238,32 @@ class _SignalsScreenState extends State<SignalsScreen> {
             ),
             const SizedBox(height: 10),
 
-              SpotCandleAnomalyCard(report: widget.appState.activeSpotAnomaly),
+              SizedBox(
+                width: double.infinity,
+                child: OutlinedButton.icon(
+                  onPressed: () => IndexSpotChartSheet.show(context, index: idx),
+                  icon: const Icon(Icons.candlestick_chart_rounded, size: 16),
+                  label: Text(
+                    'OPEN ${idx.label} SPOT CHART (1m/5m/15m • WF25 • VWAP • 6/9E)',
+                    style: QuantTheme.mono(
+                        size: 9.2,
+                        color: QuantTheme.headerNavy,
+                        weight: FontWeight.w800),
+                  ),
+                  style: OutlinedButton.styleFrom(
+                    backgroundColor: QuantTheme.bgPanel,
+                    side: BorderSide(color: QuantTheme.headerNavy.withOpacity(0.55)),
+                    shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(9)),
+                  ),
+                ),
+              ),
+              const SizedBox(height: 8),
+              GestureDetector(
+                onTap: () => IndexSpotChartSheet.show(context, index: idx),
+                child: SpotCandleAnomalyCard(
+                    report: widget.appState.activeSpotAnomaly),
+              ),
               const SizedBox(height: 8),
               BuyerEdgeCard(edge: widget.appState.activeBuyerEdge),
               const SizedBox(height: 8),

@@ -154,6 +154,10 @@ class AppState extends ChangeNotifier {
       await _reloadSavedRecords();
       await AiRecalibrationEngine.instance.initialize();
       final loadedMl = await SadhuMlEngine.instance.loadModelFromDisk();
+    await BehavioralGuardrailsEngine.instance.loadConfig();
+    await SignalSoundAlertEngine.instance.loadConfig();
+    await KronosMiniEngine.instance.hydrateFromDbOnStartup();
+    unawaited(KronosMiniEngine.instance.catchUpSpotGapAndRefresh(selectedIndex));
       if (loadedMl) {
         sadhuMlReport = SadhuMlEngine.instance.lastReport;
       }
@@ -349,12 +353,18 @@ class AppState extends ChangeNotifier {
       spot: spot,
     ));
 
-    // Step 8: Kronos-mini 1m & 5m CLOSED-CANDLE prediction, auto-scoring & recalibration
+    // Step 8+12: Dedicated pure-SPOT 250-bar feed + throttled gap catch-up for Kronos 1m & 5m
+    final _pureSpotBars = await ForeverDatabase.instance.getRecentBars(
+      indexName: selectedIndex.label,
+      optionType: 'SPOT',
+      limit: 250,
+    );
     unawaited(KronosMiniEngine.instance.processClosedSpotBars(
       index: selectedIndex,
-      recentSpotBars: spotBars,
+      recentSpotBars: _pureSpotBars.isNotEmpty ? _pureSpotBars : spotBars,
       chainRows: rows,
     ));
+    unawaited(KronosMiniEngine.instance.catchUpSpotGapAndRefresh(selectedIndex));
 
     // Detect unusual last closed spot candle (Absorption / Exhaustion / Liquidity Sweep)
     spotAnomalies[selectedIndex] = SpotCandleAnomalyEngine.analyze(

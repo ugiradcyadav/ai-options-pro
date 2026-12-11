@@ -24,6 +24,8 @@ import 'package:ai_options_pro/data/expiry_historical_backfill_engine.dart';
 import 'package:ai_options_pro/engine/signal_sound_alert_engine.dart';
 import 'package:ai_options_pro/engine/pre_spike_institutional_engine.dart';
 import 'package:ai_options_pro/engine/monthly_institutional_tracker.dart';
+import 'package:ai_options_pro/engine/williams_fractal_engine.dart';
+import 'package:ai_options_pro/ui/widgets/index_spot_chart_sheet.dart';
 import 'package:ai_options_pro/ui/widgets/option_premium_chart.dart';
 import 'package:ai_options_pro/ui/widgets/pre_spike_institutional_card.dart';
 import 'package:ai_options_pro/data/instrument_master_service.dart';
@@ -2048,6 +2050,78 @@ void main() {
       expect(stale.istTime, equals('12:31 IST'));
       expect(stale.ageText, equals('18m ago'));
       expect(stale.isStale, isTrue);
+    });
+  });
+
+  group('Step 12: Williams Fractals (25L/2R), Kronos Instant Hydration & Index Spot Chart Math', () {
+    test('WilliamsFractalEngine detects exact 25-left Swing High & Swing Low with 2-bar confirmation', () {
+      final baseMs = DateTime.utc(2026, 12, 11, 3, 45).millisecondsSinceEpoch;
+      final bars = <SessionOptionBar>[];
+      // Build 60 bars: steady rise to major Swing High at index 28 (25800), drop to major Swing Low at index 55 (25520)
+      for (int i = 0; i < 60; i++) {
+        double p;
+        if (i <= 28) {
+          p = 25600.0 + (i * 7.0); // peaks at 25796 at i=28
+        } else if (i <= 55) {
+          p = 25796.0 - ((i - 28) * 10.0); // bottoms at 25526 at i=55
+        } else {
+          p = 25526.0 + ((i - 55) * 8.0); // confirms swing low with 4 bars to right
+        }
+        bars.add(SessionOptionBar(
+          minuteBucketMs: baseMs + i * 60000,
+          open: p - 1.0,
+          high: p + 3.0,
+          low: p - 3.0,
+          close: p,
+          barVolume: 2000,
+        ));
+      }
+
+      final wf = WilliamsFractalEngine.detect(bars, leftBars: 25, rightBars: 2);
+      expect(wf.effectiveLeftBars, equals(25));
+      expect(wf.lastSwingHigh, isNotNull);
+      expect(wf.lastSwingHigh!.barIndex, equals(28));
+      expect(wf.lastSwingLow, isNotNull);
+      expect(wf.lastSwingLow!.barIndex, equals(55));
+      expect(wf.resistanceLevels.first, closeTo(25799.0, 0.5));
+      expect(wf.supportLevels.first, closeTo(25523.0, 0.5));
+    });
+
+    test('IndexSpotChartMath computes Previous Day High (PDH) & Low (PDL) accurately across IST dates', () {
+      final day1Base = DateTime.utc(2026, 12, 10, 4, 0).millisecondsSinceEpoch; // 10 Dec IST
+      final day2Base = DateTime.utc(2026, 12, 11, 4, 0).millisecondsSinceEpoch; // 11 Dec IST
+      final bars = <SessionOptionBar>[
+        SessionOptionBar(minuteBucketMs: day1Base, open: 25600, high: 25740, low: 25580, close: 25700, barVolume: 1000),
+        SessionOptionBar(minuteBucketMs: day1Base + 60000, open: 25700, high: 25785, low: 25540, close: 25690, barVolume: 1000),
+        SessionOptionBar(minuteBucketMs: day2Base, open: 25680, high: 25710, low: 25650, close: 25695, barVolume: 1000),
+        SessionOptionBar(minuteBucketMs: day2Base + 60000, open: 25695, high: 25720, low: 25660, close: 25705, barVolume: 1000),
+        SessionOptionBar(minuteBucketMs: day2Base + 120000, open: 25705, high: 25730, low: 25670, close: 25715, barVolume: 1000),
+      ];
+      final pd = IndexSpotChartMath.computePreviousDayHighLow(bars);
+      expect(pd.pdh, closeTo(25785.0, 0.01));
+      expect(pd.pdl, closeTo(25540.0, 0.01));
+    });
+
+    test('KronosMiniEngine restores persisted 1m & 5m verdicts from SQLite rows on instant reopen', () {
+      final ts = DateTime.utc(2026, 12, 11, 5, 30).millisecondsSinceEpoch;
+      final restored = KronosMiniEngine.buildVerdictFromDbRow({
+        'index_name': 'NIFTY 50',
+        'timeframe': '5m',
+        'candle_ts_ms': ts,
+        'ref_close': 25680.0,
+        'pred_direction': 'BULLISH_BIAS',
+        'pred_close': 25702.5,
+        'raw_confidence': 74.0,
+        'calibrated_confidence': 69.5,
+        'regime_tag': 'EXPANSION_UP',
+        'native_onnx': 1,
+      });
+      expect(restored, isNotNull);
+      expect(restored!.index, equals(UnderlyingIndex.nifty50));
+      expect(restored.timeframe, equals('5m'));
+      expect(restored.bias, equals(KronosMiniBias.bullish));
+      expect(restored.confidencePct, closeTo(69.5, 0.1));
+      expect(restored.nativeForecast?.predClose, closeTo(25702.5, 0.1));
     });
   });
 }
