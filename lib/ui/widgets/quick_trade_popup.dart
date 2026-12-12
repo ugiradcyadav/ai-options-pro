@@ -7,6 +7,7 @@ import '../../data/market_data_engine.dart';
 import '../../engine/kronos_mini_engine.dart';
 import '../../engine/pre_spike_institutional_engine.dart';
 import '../../engine/live_trade_bracket_manager.dart';
+import '../../engine/mtf_sr_zones_engine.dart';
 import '../../engine/option_vwap_ema_engine.dart';
 import '../../engine/risk_engine.dart';
 import '../theme/quant_theme.dart';
@@ -143,7 +144,7 @@ class _QuickTradeSheetState extends State<_QuickTradeSheet> {
     final bars = await ForeverDatabase.instance.getRecentBars(
       indexName: widget.index.label,
       contractId: _token,
-      limit: 180,
+      limit: 600,
     );
     if (!mounted || bars.isEmpty) return;
     bars.sort((a, b) => a.timestampMs.compareTo(b.timestampMs));
@@ -566,9 +567,10 @@ class _QuickTradeSheetState extends State<_QuickTradeSheet> {
                   _token,
                   liveLtp: ltp,
                 );
-                final chartBars = liveSessBars.isNotEmpty
-                    ? liveSessBars
-                    : _dbFallbackOptBars;
+                final chartBars = MtfSrZonesEngine.mergeHistoryAndLiveBars(
+                  _dbFallbackOptBars,
+                  liveSessBars,
+                );
                 final fpList = PreSpikeInstitutionalEngine.instance
                     .footprintsForContract(_token);
                 final slLineVal = _enableSl

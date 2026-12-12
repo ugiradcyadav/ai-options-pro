@@ -24,6 +24,8 @@ import 'package:ai_options_pro/data/expiry_historical_backfill_engine.dart';
 import 'package:ai_options_pro/engine/signal_sound_alert_engine.dart';
 import 'package:ai_options_pro/engine/pre_spike_institutional_engine.dart';
 import 'package:ai_options_pro/engine/monthly_institutional_tracker.dart';
+import 'dart:math' as math;
+import 'package:ai_options_pro/engine/mtf_sr_zones_engine.dart';
 import 'package:ai_options_pro/engine/williams_fractal_engine.dart';
 import 'package:ai_options_pro/ui/widgets/index_spot_chart_sheet.dart';
 import 'package:ai_options_pro/ui/widgets/option_premium_chart.dart';
@@ -2178,6 +2180,67 @@ void main() {
       final ms = ExpiryHistoricalBackfillEngine.parseIstQueryTimeToMs(s);
       expect(ms, greaterThan(0));
       expect(ExpiryHistoricalBackfillEngine.formatIstQueryTime(ms), equals(s));
+    });
+  });
+
+  group('Step 14: Auto Multi-Timeframe S/R Zones (Pineify 1:1 Port — ATR Zones, Clustering & Flips)', () {
+    test('Detects non-repainting MTF S/R zones, merges close pivots, tracks touches & flips polarity on breakout', () {
+      final baseMs = DateTime.utc(2026, 12, 11, 3, 45).millisecondsSinceEpoch; // 09:15 IST
+      final bars = <SessionOptionBar>[];
+
+      // Build 120 realistic 1m bars oscillating between Support ~100 and Resistance ~120,
+      // then breaking out strongly above 120 to ~132 to trigger a Resistance -> SUP Flip!
+      for (int i = 0; i < 120; i++) {
+        double p;
+        if (i < 95) {
+          // 3 swings between 100 and 120 (period ~30 bars => creates 1m & 5m pivots)
+          final wave = math.sin((i / 30.0) * 2.0 * math.pi);
+          p = 110.0 + wave * 10.0;
+        } else {
+          // Clean breakout above 120 resistance zone
+          p = 120.0 + (i - 94) * 0.6;
+        }
+        bars.add(SessionOptionBar(
+          minuteBucketMs: baseMs + i * 60000,
+          open: p - 0.3,
+          high: p + 0.9,
+          low: p - 0.9,
+          close: p,
+          barVolume: 1800,
+        ));
+      }
+
+      final analysis = MtfSrZonesEngine.analyze(
+        bars1m: bars,
+        chartTfMinutes: 1,
+        isIndexSpot: false,
+      );
+      expect(analysis.latestAtr, greaterThan(0.5));
+      expect(analysis.activeTfTags, containsAll(['1m', '5m']));
+      // After breaking above 120, the former ~120 resistance flips into a Support zone!
+      expect(analysis.supportZones, isNotEmpty);
+      expect(analysis.supportZones.length, lessThanOrEqualTo(3));
+      expect(analysis.resistanceZones.length, lessThanOrEqualTo(3));
+      expect(analysis.supportZones.any((z) => z.flipped), isTrue);
+      expect(analysis.nearestSupport, isNotNull);
+    });
+
+    test('mergeHistoryAndLiveBars combines multi-day SQLite history with live session bars (live wins)', () {
+      final t0 = DateTime.utc(2026, 12, 10, 4, 0).millisecondsSinceEpoch;
+      final t1 = DateTime.utc(2026, 12, 11, 4, 0).millisecondsSinceEpoch;
+      final db = [
+        SessionOptionBar(minuteBucketMs: t0, open: 100, high: 105, low: 98, close: 103, barVolume: 500),
+        SessionOptionBar(minuteBucketMs: t1, open: 110, high: 112, low: 109, close: 111, barVolume: 600),
+      ];
+      final live = [
+        SessionOptionBar(minuteBucketMs: t1, open: 110, high: 115, low: 109, close: 114.5, barVolume: 950),
+        SessionOptionBar(minuteBucketMs: t1 + 60000, open: 114.5, high: 118, low: 114, close: 117, barVolume: 1200),
+      ];
+      final merged = MtfSrZonesEngine.mergeHistoryAndLiveBars(db, live);
+      expect(merged.length, equals(3));
+      expect(merged[0].minuteBucketMs, equals(t0));
+      expect(merged[1].close, closeTo(114.5, 0.01)); // live overwrote matching timestamp
+      expect(merged[2].close, closeTo(117.0, 0.01));
     });
   });
 }

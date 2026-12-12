@@ -46,6 +46,38 @@ class IndexSpotChartMath {
     }
     return (pdh: hi, pdl: lo, prevDayLabel: prevDay);
   }
+
+  /// Computes Previous ISO Week High (PWH) & Low (PWL) when multi-week spot bars are stored.
+  static ({double? pwh, double? pwl}) computePreviousWeekHighLow(
+    List<SessionOptionBar> spotBars,
+  ) {
+    if (spotBars.length < 20) return (pwh: null, pwl: null);
+    int weekKeyOf(int epochMs) {
+      final ist = DateTime.fromMillisecondsSinceEpoch(epochMs, isUtc: true)
+          .add(const Duration(hours: 5, minutes: 30));
+      final mon = DateTime.utc(ist.year, ist.month, ist.day)
+          .subtract(Duration(days: ist.weekday - 1));
+      return mon.millisecondsSinceEpoch;
+    }
+    final curWeek = weekKeyOf(spotBars.last.minuteBucketMs);
+    int? prevWeek;
+    for (int i = spotBars.length - 1; i >= 0; i--) {
+      final wk = weekKeyOf(spotBars[i].minuteBucketMs);
+      if (wk != curWeek) {
+        prevWeek = wk;
+        break;
+      }
+    }
+    if (prevWeek == null) return (pwh: null, pwl: null);
+    double? hi;
+    double? lo;
+    for (final b in spotBars) {
+      if (weekKeyOf(b.minuteBucketMs) != prevWeek) continue;
+      if (b.high > 0 && (hi == null || b.high > hi)) hi = b.high;
+      if (b.low > 0 && (lo == null || b.low < lo)) lo = b.low;
+    }
+    return (pwh: hi, pwl: lo);
+  }
 }
 
 class IndexSpotChartSheet {
@@ -101,7 +133,7 @@ class _IndexSpotChartBodyState extends State<_IndexSpotChartBody> {
     final raw = await ForeverDatabase.instance.getRecentBars(
       indexName: _index.label,
       optionType: 'SPOT',
-      limit: 500,
+      limit: 1500,
     );
     raw.sort((a, b) => a.timestampMs.compareTo(b.timestampMs));
     final conv = raw
@@ -152,6 +184,7 @@ class _IndexSpotChartBodyState extends State<_IndexSpotChartBody> {
     }
 
     final pd = IndexSpotChartMath.computePreviousDayHighLow(liveBars);
+    final pw = IndexSpotChartMath.computePreviousWeekHighLow(liveBars);
     final k1m = KronosMiniEngine.instance.latestFor(_index, timeframe: '1m');
     final k5m = KronosMiniEngine.instance.latestFor(_index, timeframe: '5m');
     final kronosTarget = k5m?.nativeForecast?.predClose ?? k1m?.nativeForecast?.predClose;
@@ -245,9 +278,12 @@ class _IndexSpotChartBodyState extends State<_IndexSpotChartBody> {
                 liveLtp: liveSpot,
                 pdhLine: pd.pdh,
                 pdlLine: pd.pdl,
+                pwhLine: pw.pwh,
+                pwlLine: pw.pwl,
                 kronosTargetLine: kronosTarget,
                 availableTimeframes: const [1, 3, 5, 15],
-                chartHeight: 280,
+                isIndexSpot: true,
+                chartHeight: 295,
               ),
             ],
           ),
