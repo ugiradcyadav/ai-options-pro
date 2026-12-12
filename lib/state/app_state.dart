@@ -19,6 +19,7 @@ import '../engine/exit_manager.dart';
 import '../engine/journal_coach_engine.dart';
 import '../engine/kronos_mini_engine.dart';
 import '../engine/monthly_institutional_tracker.dart';
+import '../engine/quant_edge_analytics_engine.dart';
 import '../engine/minor_intel_engine.dart';
 import '../engine/mtf_strategy_engine.dart';
 import '../engine/regime_engine.dart';
@@ -365,6 +366,15 @@ class AppState extends ChangeNotifier {
       chainRows: rows,
     ));
     unawaited(KronosMiniEngine.instance.catchUpSpotGapAndRefresh(selectedIndex));
+    // Step 15: Live Quant Edge (Put-Call Parity, OTM IV Skew, Gamma vs Theta RV/IV)
+    QuantEdgeAnalyticsEngine.instance.evaluateAndStore(
+      index: selectedIndex,
+      spot: spot,
+      expiryIso: MarketDataEngine.instance.selectedExpiry[selectedIndex] ?? '',
+      chainRows: rows,
+      spotBars: _pureSpotBars.isNotEmpty ? _pureSpotBars : spotBars,
+    );
+
 
     // Detect unusual last closed spot candle (Absorption / Exhaustion / Liquidity Sweep)
     spotAnomalies[selectedIndex] = SpotCandleAnomalyEngine.analyze(

@@ -26,6 +26,7 @@ import 'package:ai_options_pro/engine/pre_spike_institutional_engine.dart';
 import 'package:ai_options_pro/engine/monthly_institutional_tracker.dart';
 import 'dart:math' as math;
 import 'package:ai_options_pro/engine/mtf_sr_zones_engine.dart';
+import 'package:ai_options_pro/engine/quant_edge_analytics_engine.dart';
 import 'package:ai_options_pro/engine/williams_fractal_engine.dart';
 import 'package:ai_options_pro/ui/widgets/index_spot_chart_sheet.dart';
 import 'package:ai_options_pro/ui/widgets/option_premium_chart.dart';
@@ -2241,6 +2242,254 @@ void main() {
       expect(merged[0].minuteBucketMs, equals(t0));
       expect(merged[1].close, closeTo(114.5, 0.01)); // live overwrote matching timestamp
       expect(merged[2].close, closeTo(117.0, 0.01));
+    });
+  });
+
+  group('Step 15: 5 Essential Quant Upgrades (Parity, IV Skew, Gamma/Theta, ES95 & Deflated Sharpe)', () {
+    test('Put-Call Parity detects clean pricing & flags cross-strike stale-quote parity violations', () {
+      final tYears = 5.0 / 365.0;
+      final disc = math.exp(-0.065 * tYears);
+      const spot = 25500.0;
+
+      // Clean parity chain across ATM-1, ATM, ATM+1
+      final cleanRows = [
+        StrikeRowSnapshot(
+          strike: 25450,
+          offset: -1,
+          ceSecurityId: '1',
+          peSecurityId: '2',
+          ceTradingSymbol: 'CE',
+          peTradingSymbol: 'PE',
+          lotSize: 75,
+          ceLtp: 185.0,
+          peLtp: 185.0 - (spot - 25450 * disc),
+          ceOi: 1000,
+          peOi: 1000,
+          ceVolume: 100,
+          peVolume: 100,
+          ceIv: 14.2,
+          peIv: 16.5,
+          ceDelta: 0.55,
+          peDelta: -0.45,
+          ceGamma: 0.0012,
+          peGamma: 0.0012,
+          ceTheta: -14.0,
+          peTheta: -14.0,
+          ceVega: 7.0,
+          peVega: 7.0,
+          source: 'TEST',
+          exchangeTimestampMs: 0,
+          receivedAtMs: 0,
+        ),
+        StrikeRowSnapshot(
+          strike: 25500,
+          offset: 0,
+          ceSecurityId: '3',
+          peSecurityId: '4',
+          ceTradingSymbol: 'CE',
+          peTradingSymbol: 'PE',
+          lotSize: 75,
+          ceLtp: 155.0,
+          peLtp: 155.0 - (spot - 25500 * disc),
+          ceOi: 1000,
+          peOi: 1000,
+          ceVolume: 100,
+          peVolume: 100,
+          ceIv: 13.8,
+          peIv: 14.0,
+          ceDelta: 0.50,
+          peDelta: -0.50,
+          ceGamma: 0.0014,
+          peGamma: 0.0014,
+          ceTheta: -15.0,
+          peTheta: -15.0,
+          ceVega: 7.5,
+          peVega: 7.5,
+          source: 'TEST',
+          exchangeTimestampMs: 0,
+          receivedAtMs: 0,
+        ),
+        StrikeRowSnapshot(
+          strike: 25550,
+          offset: 1,
+          ceSecurityId: '5',
+          peSecurityId: '6',
+          ceTradingSymbol: 'CE',
+          peTradingSymbol: 'PE',
+          lotSize: 75,
+          ceLtp: 130.0,
+          peLtp: 130.0 - (spot - 25550 * disc),
+          ceOi: 1000,
+          peOi: 1000,
+          ceVolume: 100,
+          peVolume: 100,
+          ceIv: 12.8,
+          peIv: 13.5,
+          ceDelta: 0.44,
+          peDelta: -0.56,
+          ceGamma: 0.0012,
+          peGamma: 0.0012,
+          ceTheta: -14.0,
+          peTheta: -14.0,
+          ceVega: 7.0,
+          peVega: 7.0,
+          source: 'TEST',
+          exchangeTimestampMs: 0,
+          receivedAtMs: 0,
+        ),
+      ];
+
+      final ok = QuantEdgeAnalyticsEngine.computePutCallParity(
+        spot: spot,
+        timeToExpiryYears: tYears,
+        chainRows: cleanRows,
+      );
+      expect(ok.isQuoteSanityAlert, isFalse);
+      expect(ok.statusLabel, equals('PARITY OK'));
+      expect(ok.crossStrikeDispersionPts, lessThan(1.0));
+
+      // IV Smile & Skew check (OTM Put IV 16.5% vs OTM Call IV 12.8% => +3.7v PUT SKEW)
+      final smile = QuantEdgeAnalyticsEngine.computeIvSmileAndSkew(chainRows: cleanRows);
+      expect(smile.skewPts, greaterThan(2.0));
+      expect(smile.regimeLabel, equals('PUT SKEW (CRASH HEDGE)'));
+
+      // Corrupt 25550 CE quote by +30 pts => model-free cross-strike dispersion triggers QUOTE SANITY ALERT!
+      final brokenRows = [
+        cleanRows[0],
+        cleanRows[1],
+        StrikeRowSnapshot(
+          strike: 25550,
+          offset: 1,
+          ceSecurityId: '5',
+          peSecurityId: '6',
+          ceTradingSymbol: 'CE',
+          peTradingSymbol: 'PE',
+          lotSize: 75,
+          ceLtp: 160.0, // +30 pt bad tick!
+          peLtp: cleanRows[2].peLtp,
+          ceOi: 1000,
+          peOi: 1000,
+          ceVolume: 100,
+          peVolume: 100,
+          ceDelta: 0.44,
+          peDelta: -0.56,
+          ceGamma: 0.0012,
+          peGamma: 0.0012,
+          ceTheta: -14.0,
+          peTheta: -14.0,
+          ceVega: 7.0,
+          peVega: 7.0,
+          source: 'TEST',
+          exchangeTimestampMs: 0,
+          receivedAtMs: 0,
+        ),
+      ];
+      final bad = QuantEdgeAnalyticsEngine.computePutCallParity(
+        spot: spot,
+        timeToExpiryYears: tYears,
+        chainRows: brokenRows,
+      );
+      expect(bad.isQuoteSanityAlert, isTrue);
+      expect(bad.statusLabel, equals('QUOTE SANITY ALERT'));
+    });
+
+    test('Gamma vs Theta distinguishes high Realized Vol (GAMMA EDGE +) vs sluggish chop (THETA BLEED)', () {
+      final baseMs = DateTime.utc(2026, 12, 11, 4, 0).millisecondsSinceEpoch;
+      final highVolBars = <OneMinEnrichedBar>[];
+      final lowVolBars = <OneMinEnrichedBar>[];
+      double pHi = 25500.0;
+      double pLo = 25500.0;
+      for (int i = 0; i < 40; i++) {
+        pHi += (i.isEven ? 24.0 : -18.0); // sharp realized moves (~28-35% RV)
+        pLo += (i.isEven ? 2.0 : -1.8);   // dead chop (~3-4% RV)
+        highVolBars.add(OneMinEnrichedBar(
+          timestampMs: baseMs + i * 60000,
+          contractId: 'SPOT_NIFTY',
+          indexName: 'NIFTY 50',
+          expiry: '2026-12-15',
+          strike: 0,
+          optionType: 'SPOT',
+          strikeOffset: 0,
+          underlyingSpot: pHi,
+          open: pHi,
+          high: pHi + 5,
+          low: pHi - 5,
+          close: pHi,
+          intervalVolume: 1000,
+          absoluteOi: 0,
+          delta: 1.0,
+          gamma: 0.0,
+          theta: 0.0,
+          vega: 0.0,
+        ));
+        lowVolBars.add(OneMinEnrichedBar(
+          timestampMs: baseMs + i * 60000,
+          contractId: 'SPOT_NIFTY',
+          indexName: 'NIFTY 50',
+          expiry: '2026-12-15',
+          strike: 0,
+          optionType: 'SPOT',
+          strikeOffset: 0,
+          underlyingSpot: pLo,
+          open: pLo,
+          high: pLo + 1,
+          low: pLo - 1,
+          close: pLo,
+          intervalVolume: 1000,
+          absoluteOi: 0,
+          delta: 1.0,
+          gamma: 0.0,
+          theta: 0.0,
+          vega: 0.0,
+        ));
+      }
+
+      final gammaEdge = QuantEdgeAnalyticsEngine.computeGammaVsTheta(
+        spot: pHi,
+        atmIvPct: 14.0,
+        chainRows: const [],
+        spotBars: highVolBars,
+      );
+      expect(gammaEdge.regimeLabel, equals('GAMMA EDGE +'));
+      expect(gammaEdge.rvIvRatio, greaterThan(1.10));
+
+      final thetaBleed = QuantEdgeAnalyticsEngine.computeGammaVsTheta(
+        spot: pLo,
+        atmIvPct: 16.0,
+        chainRows: const [],
+        spotBars: lowVolBars,
+      );
+      expect(thetaBleed.regimeLabel, equals('THETA BLEED'));
+      expect(thetaBleed.rvIvRatio, lessThan(0.85));
+    });
+
+    test('VaR vs Expected Shortfall (ES95 >= VaR95) & Deflated Sharpe catches Overfit vs Robust strategies', () {
+      // 1) Fat-tailed losing/noisy strategy tested across N=50 trials => ES95 > VaR95 and OVERFIT RISK
+      final noisyLogs = <Map<String, dynamic>>[
+        for (int i = 0; i < 18; i++) {'netPnl': i.isEven ? 600.0 : -550.0},
+        {'netPnl': -2500.0},
+        {'netPnl': -7500.0}, // fat tail beyond 95% VaR!
+      ];
+      final badRep = QuantEdgeAnalyticsEngine.computeTailRiskAndOverfitting(
+        tradeLogs: noisyLogs,
+        startingCapitalInr: 100000.0,
+        trialsTested: 50,
+      );
+      expect(badRep.expectedShortfall95Inr, greaterThanOrEqualTo(badRep.var95Inr));
+      expect(badRep.verdictLabel, equals('OVERFIT RISK'));
+
+      // 2) Strong consistent edge across 40 trades even after N=10 trials haircut => ROBUST EDGE
+      final strongLogs = <Map<String, dynamic>>[
+        for (int i = 0; i < 40; i++) {'netPnl': (i % 4 == 0) ? -450.0 : 1200.0},
+      ];
+      final goodRep = QuantEdgeAnalyticsEngine.computeTailRiskAndOverfitting(
+        tradeLogs: strongLogs,
+        startingCapitalInr: 100000.0,
+        trialsTested: 10,
+      );
+      expect(goodRep.observedAnnualSharpe, greaterThan(goodRep.expectedMaxLuckSharpe));
+      expect(goodRep.deflatedSharpeProbPct, greaterThanOrEqualTo(80.0));
+      expect(goodRep.verdictLabel, equals('ROBUST EDGE'));
     });
   });
 }

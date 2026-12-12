@@ -13,6 +13,7 @@ import '../widgets/why_trade_card.dart';
 import '../widgets/buyer_edge_card.dart';
 import '../widgets/index_spot_chart_sheet.dart';
 import '../widgets/pre_spike_institutional_card.dart';
+import '../widgets/quant_edge_panel.dart';
 import '../widgets/spot_candle_anomaly_card.dart';
 import 'signal_details_screen.dart';
 
@@ -268,6 +269,8 @@ class _SignalsScreenState extends State<SignalsScreen> {
               BuyerEdgeCard(edge: widget.appState.activeBuyerEdge),
               const SizedBox(height: 8),
               PreSpikeInstitutionalCard(index: idx),
+              const SizedBox(height: 8),
+              QuantEdgeCard(index: idx),
               const SizedBox(height: 10),
               if (sig != null) ...[
                 WhyTradeDecisionCard(

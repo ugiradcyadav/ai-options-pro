@@ -17,6 +17,7 @@ import '../widgets/intel_layers_panel.dart';
 import '../widgets/buyer_edge_card.dart';
 import '../widgets/index_spot_chart_sheet.dart';
 import '../widgets/monthly_institutional_card.dart';
+import '../widgets/quant_edge_panel.dart';
 import '../widgets/spot_candle_anomaly_card.dart';
 import '../widgets/pnl_streak_heatmap.dart';
 import 'signal_details_screen.dart';
@@ -535,6 +536,8 @@ class _HomeScreenState extends State<HomeScreen> {
               ),
             const SizedBox(height: 14),
 
+            QuantEdgeCard(index: selectedIdx),
+            const SizedBox(height: 10),
             MonthlyInstitutionalCard(
               index: selectedIdx,
               liveSpot: engine.spotPrices[selectedIdx] ?? 0.0,
