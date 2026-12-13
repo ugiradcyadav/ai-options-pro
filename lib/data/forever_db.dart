@@ -11,7 +11,7 @@ class ForeverDatabase {
   static final ForeverDatabase instance = ForeverDatabase._();
   ForeverDatabase._();
 
-  static const int _dbVersion = 10;
+  static const int _dbVersion = 11;
   static const String _dbFileName = 'ai_options_pro_forever.db';
   Database? _db;
 
@@ -38,10 +38,14 @@ class ForeverDatabase {
     await _createStep8IntelligenceTables(db);
     await _createStep9MonthlyInstitutionalTables(db);
     await _createStep17PatternScorecardTable(db);
+    await _createStep18PreSpikeRadarTable(db);
   }
 
   Future<void> _onUpgrade(
       Database db, int oldVersion, int newVersion) async {
+    if (oldVersion < 11) {
+      await _createStep18PreSpikeRadarTable(db);
+    }
     if (oldVersion < 10) {
       await _createStep17PatternScorecardTable(db);
     }
@@ -927,6 +931,7 @@ class ForeverDatabase {
     'monthly_expiry_oi_ledger',
     'participant_oi_history',
     'pattern_forward_scorecard',
+    'pre_spike_radar_log',
   ];
 
   Future<Map<String, List<DbRow>>> exportAllTablesForVault() async {
@@ -1922,6 +1927,202 @@ class ForeverDatabase {
     } catch (_err, _st) {
       AppErrorLogger.record('forever_db', _err, _st);
       return null;
+    }
+  }
+
+  Future<void> _createStep18PreSpikeRadarTable(Database db) async {
+    await db.execute(
+      'CREATE TABLE IF NOT EXISTS pre_spike_radar_log ('
+      'event_key TEXT PRIMARY KEY, '
+      'event_type TEXT NOT NULL, '
+      'index_name TEXT NOT NULL, '
+      'expiry TEXT NOT NULL, '
+      'strike INTEGER NOT NULL, '
+      'option_type TEXT NOT NULL, '
+      'contract_id TEXT NOT NULL, '
+      'minute_bucket_ms INTEGER NOT NULL, '
+      'price_level REAL NOT NULL, '
+      'ignition_score REAL DEFAULT 0, '
+      'vol_ratio REAL DEFAULT 0, '
+      'delta_iv REAL DEFAULT 0, '
+      'oi_delta INTEGER DEFAULT 0, '
+      'tag_label TEXT NOT NULL, '
+      'geometry_note TEXT DEFAULT "", '
+      'created_at_ms INTEGER NOT NULL'
+      ')',
+    );
+    await db.execute(
+      'CREATE INDEX IF NOT EXISTS idx_psrl_lookup ON pre_spike_radar_log(index_name, event_type, minute_bucket_ms DESC)',
+    );
+  }
+
+  Future<int> insertPreSpikeRadarLogsIfMissing(List<DbRow> rows) async {
+    if (rows.isEmpty) return 0;
+    try {
+      final db = await database;
+      int inserted = 0;
+      await db.transaction((txn) async {
+        for (final r in rows) {
+          final id = await txn.insert(
+            'pre_spike_radar_log',
+            r,
+            conflictAlgorithm: ConflictAlgorithm.ignore,
+          );
+          if (id > 0) inserted++;
+        }
+      });
+      return inserted;
+    } catch (_err, _st) {
+      AppErrorLogger.record('forever_db', _err, _st);
+      return 0;
+    }
+  }
+
+  Future<List<DbRow>> loadPreSpikeRadarHistory({
+    String? indexName,
+    String? eventType,
+    int limit = 200,
+  }) async {
+    try {
+      final db = await database;
+      final parts = <String>[];
+      final args = <Object>[];
+      if (indexName != null && indexName.isNotEmpty) {
+        parts.add('index_name = ?');
+        args.add(indexName);
+      }
+      if (eventType != null && eventType.isNotEmpty) {
+        parts.add('event_type = ?');
+        args.add(eventType);
+      }
+      return await db.query(
+        'pre_spike_radar_log',
+        where: parts.isEmpty ? null : parts.join(' AND '),
+        whereArgs: args.isEmpty ? null : args,
+        orderBy: 'minute_bucket_ms DESC',
+        limit: limit,
+      );
+    } catch (_err, _st) {
+      AppErrorLogger.record('forever_db', _err, _st);
+      return const [];
+    }
+  }
+
+  Future<Map<String, int>> getPreSpikeRadarCounts({String? indexName}) async {
+    try {
+      final db = await database;
+      final whereSql =
+          (indexName != null && indexName.isNotEmpty) ? 'WHERE index_name = ?' : '';
+      final args =
+          (indexName != null && indexName.isNotEmpty) ? <Object>[indexName] : <Object>[];
+      final rows = await db.rawQuery(
+        'SELECT '
+        'COUNT(*) AS total, '
+        "SUM(CASE WHEN event_type = 'PRE_SPIKE' THEN 1 ELSE 0 END) AS spikes, "
+        "SUM(CASE WHEN event_type != 'PRE_SPIKE' THEN 1 ELSE 0 END) AS footprints "
+        'FROM pre_spike_radar_log $whereSql',
+        args,
+      );
+      if (rows.isEmpty) return const {'total': 0, 'spikes': 0, 'footprints': 0};
+      final r = rows.first;
+      return {
+        'total': (r['total'] as num?)?.toInt() ?? 0,
+        'spikes': (r['spikes'] as num?)?.toInt() ?? 0,
+        'footprints': (r['footprints'] as num?)?.toInt() ?? 0,
+      };
+    } catch (_err, _st) {
+      AppErrorLogger.record('forever_db', _err, _st);
+      return const {'total': 0, 'spikes': 0, 'footprints': 0};
+    }
+  }
+
+  /// Auto-purges raw option data from EXPIRED expiries (`expiry < todayIstDate`) while
+  /// 100% preserving SPOT history, ML weights, Kronos ledger, Pre-Spike logs & Scorecard.
+  Future<({int barsDeleted, int deltasDeleted, int monthlyDeleted})>
+      purgeExpiredOptionsData(String todayIstDate) async {
+    if (todayIstDate.trim().length < 10) {
+      return (barsDeleted: 0, deltasDeleted: 0, monthlyDeleted: 0);
+    }
+    final cutoff = todayIstDate.trim().substring(0, 10);
+    try {
+      final db = await database;
+      final barsDel = await db.delete(
+        'one_min_bars',
+        where: "option_type != 'SPOT' AND expiry != '' AND expiry < ?",
+        whereArgs: [cutoff],
+      );
+      int deltasDel = 0;
+      try {
+        deltasDel = await db.delete(
+          'option_candle_deltas',
+          where: "expiry != '' AND expiry < ?",
+          whereArgs: [cutoff],
+        );
+      } catch (_err, _st) {
+        AppErrorLogger.record('forever_db', _err, _st);
+      }
+      int monthlyDel = 0;
+      try {
+        monthlyDel = await db.delete(
+          'monthly_expiry_oi_ledger',
+          where: "monthly_expiry != '' AND monthly_expiry < ?",
+          whereArgs: [cutoff],
+        );
+      } catch (_err, _st) {
+        AppErrorLogger.record('forever_db', _err, _st);
+      }
+      if (barsDel + deltasDel + monthlyDel > 0) {
+        await db.rawQuery('PRAGMA optimize');
+      }
+      return (
+        barsDeleted: barsDel,
+        deltasDeleted: deltasDel,
+        monthlyDeleted: monthlyDel,
+      );
+    } catch (_err, _st) {
+      AppErrorLogger.record('forever_db', _err, _st);
+      return (barsDeleted: 0, deltasDeleted: 0, monthlyDeleted: 0);
+    }
+  }
+
+  /// Post-ML Auto-Cleanup: after Sadhu ML finishes training and persists FP64 weights,
+  /// deletes older trained raw option bars strictly before today's IST session start
+  /// while keeping ALL SPOT bars and today's live option session bars intact for charts.
+  Future<({int barsDeleted, int deltasDeleted})> pruneTrainedOptionHistoryKeepToday({
+    required String indexName,
+    required String todayIstDate,
+  }) async {
+    if (indexName.isEmpty || todayIstDate.trim().length < 10) {
+      return (barsDeleted: 0, deltasDeleted: 0);
+    }
+    final cleanDate = todayIstDate.trim().substring(0, 10);
+    final parsed = DateTime.tryParse('${cleanDate}T03:30:00Z'); // 09:00 IST today
+    if (parsed == null) return (barsDeleted: 0, deltasDeleted: 0);
+    final cutoffMs = parsed.millisecondsSinceEpoch;
+    try {
+      final db = await database;
+      final barsDel = await db.delete(
+        'one_min_bars',
+        where: "index_name = ? AND option_type != 'SPOT' AND timestamp_ms < ?",
+        whereArgs: [indexName, cutoffMs],
+      );
+      int deltasDel = 0;
+      try {
+        deltasDel = await db.delete(
+          'option_candle_deltas',
+          where: "index_name = ? AND ist_date != '' AND ist_date < ?",
+          whereArgs: [indexName, cleanDate],
+        );
+      } catch (_err, _st) {
+        AppErrorLogger.record('forever_db', _err, _st);
+      }
+      if (barsDel + deltasDel > 0) {
+        await db.rawQuery('PRAGMA optimize');
+      }
+      return (barsDeleted: barsDel, deltasDeleted: deltasDel);
+    } catch (_err, _st) {
+      AppErrorLogger.record('forever_db', _err, _st);
+      return (barsDeleted: 0, deltasDeleted: 0);
     }
   }
 }

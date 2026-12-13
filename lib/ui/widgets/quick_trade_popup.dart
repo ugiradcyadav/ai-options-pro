@@ -8,6 +8,8 @@ import '../../engine/kronos_mini_engine.dart';
 import '../../engine/pre_spike_institutional_engine.dart';
 import '../../engine/live_trade_bracket_manager.dart';
 import '../../engine/microstructure_vol_engine.dart';
+import '../../engine/option_candle_geometry_engine.dart';
+import '../../engine/sadhu_ml_engine.dart';
 import '../../engine/mtf_sr_zones_engine.dart';
 import '../../engine/option_vwap_ema_engine.dart';
 import '../../engine/risk_engine.dart';
@@ -582,6 +584,51 @@ class _QuickTradeSheetState extends State<_QuickTradeSheet> {
                                 style: QuantTheme.mono(
                                   size: 8.3,
                                   color: mCol,
+                                  weight: FontWeight.w800,
+                                ),
+                              ),
+                            );
+                          }),
+                          Builder(builder: (_) {
+                            final optBars = OptionVwapEmaEngine.instance
+                                .getSessionBars(_token, liveLtp: ltp);
+                            final geom = OptionCandleGeometryEngine.analyzeSessionBars(optBars);
+                            if (geom.signalLabel == 'WARMING GEOM') {
+                              return const SizedBox.shrink();
+                            }
+                            String mlTxt = '';
+                            if (SadhuMlEngine.instance.isTrained && optBars.length >= 4) {
+                              final p3 = optBars[optBars.length - 4].close;
+                              final oRet = p3 > 0 ? (ltp - p3) / p3 : 0.0;
+                              final optIv = (widget.isCall ? r.ceIv : r.peIv) ?? 15.0;
+                              final dAbs = (widget.isCall ? r.ceDelta : r.peDelta).abs();
+                              final pred = SadhuMlEngine.instance.predict([
+                                oRet,
+                                0.0,
+                                (widget.isCall ? r.ceImbalance : r.peImbalance) ?? 0.0,
+                                0.0,
+                                optIv / 100.0,
+                                dAbs,
+                                spreadPct / 100.0,
+                                geom.bodyShare,
+                                geom.upperWickShare,
+                                geom.lowerWickShare,
+                                geom.seq3BuyerScore,
+                              ]);
+                              mlTxt = ' • ML +6% Prob ${(pred.calibratedProb * 100).toStringAsFixed(0)}%';
+                            }
+                            final gCol = geom.seq3BuyerScore >= 0.15
+                                ? QuantTheme.positive
+                                : (geom.seq3BuyerScore <= -0.15
+                                    ? QuantTheme.negative
+                                    : QuantTheme.headerNavy);
+                            return Padding(
+                              padding: const EdgeInsets.only(top: 2),
+                              child: Text(
+                                'OPT GEOM: ${geom.signalLabel} (${geom.compactTag}) • 5m Bias ${geom.expected5mBiasPct >= 0 ? "+" : ""}${geom.expected5mBiasPct.toStringAsFixed(1)}%$mlTxt',
+                                style: QuantTheme.mono(
+                                  size: 8.2,
+                                  color: gCol,
                                   weight: FontWeight.w800,
                                 ),
                               ),

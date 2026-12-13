@@ -20,6 +20,8 @@ import '../engine/journal_coach_engine.dart';
 import '../engine/kronos_mini_engine.dart';
 import '../engine/monthly_institutional_tracker.dart';
 import '../engine/microstructure_vol_engine.dart';
+import '../engine/auto_quant_lifecycle_engine.dart';
+import '../engine/option_candle_geometry_engine.dart';
 import '../engine/pattern_scorecard_engine.dart';
 import '../engine/quant_edge_analytics_engine.dart';
 import '../engine/minor_intel_engine.dart';
@@ -161,6 +163,7 @@ class AppState extends ChangeNotifier {
     await SignalSoundAlertEngine.instance.loadConfig();
     await KronosMiniEngine.instance.hydrateFromDbOnStartup();
     unawaited(PatternScorecardEngine.instance.refreshCachedSummary());
+    await AutoQuantLifecycleEngine.instance.onAppStartup();
     unawaited(KronosMiniEngine.instance.catchUpSpotGapAndRefresh(selectedIndex));
       if (loadedMl) {
         sadhuMlReport = SadhuMlEngine.instance.lastReport;
@@ -389,6 +392,13 @@ class AppState extends ChangeNotifier {
     unawaited(PatternScorecardEngine.instance.processLiveAndScore(
       index: selectedIndex,
       spotBars: _pureSpotBars.isNotEmpty ? _pureSpotBars : spotBars,
+    ));
+    // Step 18: Autonomous Expiry Purge, Smart Auto-Fetch, Pre-Spike SQLite Sync & All-Engine Self-Recalibration
+    unawaited(AutoQuantLifecycleEngine.instance.onLiveMarketTick(
+      index: selectedIndex,
+      spot: spot,
+      expiryIso: MarketDataEngine.instance.selectedExpiry[selectedIndex] ?? '',
+      trainSadhuMlCallback: trainSadhuMlFromRealBars,
     ));
 
 
@@ -690,6 +700,7 @@ class AppState extends ChangeNotifier {
           }
         }
 
+        final optGeom = OptionCandleGeometryEngine.analyzeEnrichedAt(list, i);
         samples.add((
           ts: cur.timestampMs,
           feat: [
@@ -700,6 +711,10 @@ class AppState extends ChangeNotifier {
             ivNorm,
             absDelta,
             spreadNorm,
+            optGeom.bodyShare,
+            optGeom.upperWickShare,
+            optGeom.lowerWickShare,
+            optGeom.seq3BuyerScore,
           ],
           label: label,
         ));
@@ -717,6 +732,7 @@ class AppState extends ChangeNotifier {
     );
     if (sadhuMlReport.trained) {
       await SadhuMlEngine.instance.saveModelToDisk();
+      await AutoQuantLifecycleEngine.instance.runPostMlOptionCleanup(selectedIndex);
     }
     notifyListeners();
     return sadhuMlReport;

@@ -27,6 +27,8 @@ import 'package:ai_options_pro/engine/monthly_institutional_tracker.dart';
 import 'dart:math' as math;
 import 'package:ai_options_pro/engine/mtf_sr_zones_engine.dart';
 import 'package:ai_options_pro/engine/microstructure_vol_engine.dart';
+import 'package:ai_options_pro/engine/auto_quant_lifecycle_engine.dart';
+import 'package:ai_options_pro/engine/option_candle_geometry_engine.dart';
 import 'package:ai_options_pro/engine/pattern_scorecard_engine.dart';
 import 'package:ai_options_pro/engine/quant_edge_analytics_engine.dart';
 import 'package:ai_options_pro/engine/williams_fractal_engine.dart';
@@ -2821,6 +2823,73 @@ void main() {
       expect(preSpike.verdictLabel, equals('PROVEN EDGE'));
       expect(preSpike.edgeVsBaseline5mPct, greaterThan(3.0));
       expect(exhaust.verdictLabel, equals('NEGATIVE EDGE'));
+    });
+  });
+
+  group('Step 18: Auto Expiry Lifecycle, Self-Recalibrating Pre-Spike, Simple Kronos & Option Candle Geometry', () {
+    test('OptionCandleGeometryEngine extracts normalized geometry + 3-bar buyer rejection & squeeze signals', () {
+      final baseMs = DateTime.utc(2026, 12, 14, 4, 0).millisecondsSinceEpoch;
+      final bars = <SessionOptionBar>[
+        SessionOptionBar(minuteBucketMs: baseMs, open: 105, high: 107, low: 102, close: 103, barVolume: 1000),
+        SessionOptionBar(minuteBucketMs: baseMs + 60000, open: 103, high: 105, low: 100, close: 101, barVolume: 1100),
+        SessionOptionBar(minuteBucketMs: baseMs + 120000, open: 101, high: 103, low: 98, close: 100, barVolume: 1200),
+        // Strong lower-wick buyer rejection hammer on option premium (Low 92, Open 100, Close 102, High 103)
+        SessionOptionBar(minuteBucketMs: baseMs + 180000, open: 100, high: 103, low: 92, close: 102, barVolume: 2400),
+      ];
+      final geom = OptionCandleGeometryEngine.analyzeSessionBars(bars);
+      expect(geom.bodyShare + geom.upperWickShare + geom.lowerWickShare, closeTo(1.0, 0.02));
+      expect(geom.lowerWickShare, greaterThan(0.60));
+      expect(geom.signalLabel, equals('BUYER REJECTION ↑'));
+      expect(geom.expected5mBiasPct, greaterThan(0.0));
+    });
+
+    test('AutoQuantLifecycleEngine checks expired expiry cutoffs, self-calibrates Pre-Spike gate & formats simple Kronos targets', () {
+      // 1. Expiry purge cutoff check
+      expect(AutoQuantLifecycleEngine.isExpiryExpired('2026-12-10', '2026-12-14'), isTrue);
+      expect(AutoQuantLifecycleEngine.isExpiryExpired('2026-12-15', '2026-12-14'), isFalse);
+      expect(AutoQuantLifecycleEngine.isExpiryExpired('2026-12-14', '2026-12-14'), isFalse);
+
+      // 2. Pre-Spike self-calibration tightens threshold when net return is negative & relaxes on strong edge
+      const baseCal = PreSpikeCalibrationParams(minIgnitionThreshold: 70.0);
+      final badRows = <Map<String, dynamic>>[
+        for (int i = 0; i < 10; i++)
+          {'fwd_5m_hit': i < 3 ? 1 : 0, 'fwd_5m_net_pct': i < 3 ? 1.5 : -2.5},
+      ];
+      final tightened = AutoQuantLifecycleEngine.computePreSpikeCalibration(
+        current: baseCal,
+        preSpikeScorecardRows: badRows,
+      );
+      expect(tightened.minIgnitionThreshold, greaterThan(baseCal.minIgnitionThreshold));
+
+      final goodRows = <Map<String, dynamic>>[
+        for (int i = 0; i < 10; i++)
+          {'fwd_5m_hit': i < 7 ? 1 : 0, 'fwd_5m_net_pct': i < 7 ? 5.0 : -1.5},
+      ];
+      final relaxed = AutoQuantLifecycleEngine.computePreSpikeCalibration(
+        current: baseCal,
+        preSpikeScorecardRows: goodRows,
+      );
+      expect(relaxed.minIgnitionThreshold, lessThan(baseCal.minIgnitionThreshold));
+      expect(relaxed.winRate5mPct, closeTo(70.0, 0.1));
+
+      // 3. Simple Kronos display formatting (Last Close -> Next Est Target)
+      final v = KronosMiniEngine.buildVerdictFromDbRow({
+        'index_name': 'NIFTY 50',
+        'timeframe': '1m',
+        'candle_ts_ms': DateTime.utc(2026, 12, 14, 5, 0).millisecondsSinceEpoch,
+        'ref_close': 25681.4,
+        'pred_direction': 'BULLISH_BIAS',
+        'pred_close': 25694.0,
+        'raw_confidence': 72.0,
+        'calibrated_confidence': 68.0,
+        'regime_tag': 'EXPANSION_UP',
+        'native_onnx': 1,
+      });
+      final simple = AutoQuantLifecycleEngine.formatSimpleKronosView(v);
+      expect(simple.closeLine, contains('25681.4'));
+      expect(simple.targetLine, contains('25694.0'));
+      expect(simple.targetLine, contains('+12.6'));
+      expect(simple.biasLine, contains('BULLISH'));
     });
   });
 }

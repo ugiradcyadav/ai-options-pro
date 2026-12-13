@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import '../../core/models.dart';
 import '../../data/forever_db.dart';
 import '../../data/market_data_engine.dart';
+import '../../engine/auto_quant_lifecycle_engine.dart';
 import '../../engine/kronos_mini_engine.dart';
 import '../../engine/option_vwap_ema_engine.dart';
 import '../theme/quant_theme.dart';
@@ -310,8 +311,11 @@ class _IndexSpotChartBodyState extends State<_IndexSpotChartBody> {
         ),
         child: Text(
           v == null
-              ? '$label: Waiting...'
-              : '$label: ${v.bias.shortLabel} ${v.confidencePct.toStringAsFixed(0)}% (${v.regimeTag})',
+              ? '$label: Syncing...'
+              : (() {
+                  final f = AutoQuantLifecycleEngine.formatSimpleKronosView(v);
+                  return '$label: ${f.closeLine.replaceAll("Last Close: ", "")} → ${f.targetLine.replaceAll("Next Est: ", "")}';
+                })(),
           style: QuantTheme.mono(size: 8.6, color: col, weight: FontWeight.w800),
         ),
       ),

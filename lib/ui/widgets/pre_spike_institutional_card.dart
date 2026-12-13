@@ -2,11 +2,13 @@ import 'package:flutter/material.dart';
 import '../../core/models.dart';
 import '../../data/instrument_master_service.dart';
 import '../../data/market_data_engine.dart';
+import '../../engine/auto_quant_lifecycle_engine.dart';
 import '../../engine/kronos_mini_engine.dart';
 import '../../engine/pre_spike_institutional_engine.dart';
 import '../theme/quant_theme.dart';
 import 'kronos_history_sheet.dart';
 import 'pattern_scorecard_sheet.dart';
+import 'pre_spike_history_sheet.dart';
 import 'quick_trade_popup.dart';
 
 class PreSpikeInstitutionalCard extends StatelessWidget {
@@ -120,279 +122,289 @@ class PreSpikeInstitutionalCard extends StatelessWidget {
         return ValueListenableBuilder<int>(
           valueListenable: PreSpikeInstitutionalEngine.instance.versionNotifier,
           builder: (context, _, __) {
-            final nowMs = DateTime.now().millisecondsSinceEpoch;
-            final k1m = KronosMiniEngine.instance.latestFor(index, timeframe: '1m');
-            final k5m = KronosMiniEngine.instance.latestFor(index, timeframe: '5m');
-            final cal = KronosMiniEngine.instance.calibration;
-            final spikes = PreSpikeInstitutionalEngine.instance
-                .preSpikesForIndex(index.label)
-                .take(4)
-                .toList();
-            final prints = PreSpikeInstitutionalEngine.instance
-                .footprintsForIndex(index.label)
-                .take(4)
-                .toList();
+            return ValueListenableBuilder<int>(
+              valueListenable: AutoQuantLifecycleEngine.instance.versionNotifier,
+              builder: (context, _, __) {
+                final nowMs = DateTime.now().millisecondsSinceEpoch;
+                final liveSpot = MarketDataEngine.instance.spotPrices[index] ?? 0.0;
+                final k1m =
+                    KronosMiniEngine.instance.latestFor(index, timeframe: '1m');
+                final k5m =
+                    KronosMiniEngine.instance.latestFor(index, timeframe: '5m');
+                final cal = KronosMiniEngine.instance.calibration;
+                final psCal = AutoQuantLifecycleEngine.instance.preSpikeCal;
+                final lifeSt = AutoQuantLifecycleEngine.instance.status;
 
-            return Container(
-              width: double.infinity,
-              padding: const EdgeInsets.all(11),
-              decoration: BoxDecoration(
-                color: QuantTheme.bgPanel,
-                borderRadius: BorderRadius.circular(12),
-                border: Border.all(
-                  color: spikes.isNotEmpty
-                      ? QuantTheme.positive.withOpacity(0.65)
-                      : QuantTheme.border,
-                  width: spikes.isNotEmpty ? 1.2 : 0.8,
-                ),
-              ),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Row(
-                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                // Zero-warmup merged SQLite + Live Pre-Spike & Institutional Prints
+                final spikes = AutoQuantLifecycleEngine.instance
+                    .mergedSpikesForIndex(index.label, limit: 4);
+                final prints = AutoQuantLifecycleEngine.instance
+                    .mergedFootprintsForIndex(index.label, limit: 4);
+
+                return Container(
+                  width: double.infinity,
+                  padding: const EdgeInsets.all(11),
+                  decoration: BoxDecoration(
+                    color: QuantTheme.bgPanel,
+                    borderRadius: BorderRadius.circular(12),
+                    border: Border.all(
+                      color: spikes.isNotEmpty
+                          ? QuantTheme.positive.withOpacity(0.65)
+                          : QuantTheme.border,
+                      width: spikes.isNotEmpty ? 1.2 : 0.8,
+                    ),
+                  ),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
-                      Expanded(
-                        child: Text(
-                          '${index.label} Kronos (1m/5m Close) • Pre-Spike & Inst Labels',
-                          style: QuantTheme.heading(size: 11.5),
-                        ),
-                      ),
+                      // Header Row + Quick Action Buttons (SCORE | RADAR | HISTORY)
                       Row(
-                        mainAxisSize: MainAxisSize.min,
+                        mainAxisAlignment: MainAxisAlignment.spaceBetween,
                         children: [
-                          GestureDetector(
-                            onTap: () => PatternScorecardSheet.show(context, index: index),
-                            child: Container(
-                              margin: const EdgeInsets.only(right: 4),
-                              padding: const EdgeInsets.symmetric(
-                                  horizontal: 6, vertical: 3),
-                              decoration: BoxDecoration(
-                                color: QuantTheme.positive,
-                                borderRadius: BorderRadius.circular(5),
-                              ),
-                              child: Text(
+                          Expanded(
+                            child: Text(
+                              '${index.label} Kronos Target & Pre-Spike',
+                              style: QuantTheme.heading(size: 11.5),
+                            ),
+                          ),
+                          Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              _miniBtn(
                                 'SCORE',
-                                style: QuantTheme.mono(
-                                  size: 8.2,
-                                  color: Colors.white,
-                                  weight: FontWeight.w800,
-                                ),
+                                QuantTheme.positive,
+                                () => PatternScorecardSheet.show(context,
+                                    index: index),
                               ),
-                            ),
-                          ),
-                          GestureDetector(
-                            onTap: () => KronosHistorySheet.show(context, index: index),
-                            child: Container(
-                              margin: const EdgeInsets.only(right: 5),
-                              padding: const EdgeInsets.symmetric(
-                                  horizontal: 6, vertical: 3),
-                              decoration: BoxDecoration(
-                                color: QuantTheme.headerNavy,
-                                borderRadius: BorderRadius.circular(5),
+                              const SizedBox(width: 4),
+                              _miniBtn(
+                                'RADAR',
+                                const Color(0xFF0284C7),
+                                () => PreSpikeHistorySheet.show(context,
+                                    index: index),
                               ),
-                              child: Text(
+                              const SizedBox(width: 4),
+                              _miniBtn(
                                 'HISTORY',
-                                style: QuantTheme.mono(
-                                  size: 8.2,
-                                  color: Colors.white,
-                                  weight: FontWeight.w800,
-                                ),
+                                QuantTheme.headerNavy,
+                                () => KronosHistorySheet.show(context,
+                                    index: index),
                               ),
-                            ),
-                          ),
-                          QuantBadge(
-                            text: (cal.directionalScored1m + cal.directionalScored5m) > 0
-                                ? 'DIR 1m ${cal.directionalScored1m > 0 ? "${cal.directionalHitRate1mPct.toStringAsFixed(0)}%" : "--"} | 5m ${cal.directionalScored5m > 0 ? "${cal.directionalHitRate5mPct.toStringAsFixed(0)}%" : "--"}'
-                                : 'DIR SCORING (${cal.totalScored})',
-                            color: QuantTheme.headerNavy,
+                            ],
                           ),
                         ],
                       ),
-                    ],
-                  ),
-                  const SizedBox(height: 6),
-                  Row(
-                    children: [
-                      _verdictPill('KRONOS 1m CLOSE', k1m),
-                      const SizedBox(width: 6),
-                      _verdictPill('KRONOS 5m CLOSE', k5m),
-                    ],
-                  ),
-                  if (cal.totalScored > 0) ...[
-                    const SizedBox(height: 4),
-                    Text(
-                      'Scored: ${cal.totalScored} (1m:${cal.scored1m} / 5m:${cal.scored5m}) • Brier ${cal.avgBrierScore.toStringAsFixed(3)} • Err ±${cal.avgAbsErrorPts.toStringAsFixed(1)} pts',
-                      style: QuantTheme.mono(
-                          size: 9, color: QuantTheme.textSecondary),
-                    ),
-                  ],
-                  const Divider(color: QuantTheme.border, height: 14),
-                  Row(
-                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                    children: [
-                      Text('PRE-SPIKE IGNITION RADAR (TAP FOR 1m CHART)',
+                      const SizedBox(height: 6),
+                      // Clean & Simple Kronos 1m / 5m Spot Close -> Next Target Cards
+                      Row(
+                        children: [
+                          _simpleKronosBox('1m SPOT ESTIMATE', k1m, liveSpot),
+                          const SizedBox(width: 6),
+                          _simpleKronosBox('5m SPOT ESTIMATE', k5m, liveSpot),
+                        ],
+                      ),
+                      const SizedBox(height: 4),
+                      Text(
+                        'Kronos Dir Hit: 1m ${cal.directionalScored1m > 0 ? "${cal.directionalHitRate1mPct.toStringAsFixed(0)}%" : "--"} | 5m ${cal.directionalScored5m > 0 ? "${cal.directionalHitRate5mPct.toStringAsFixed(0)}%" : "--"} • Avg Err ±${cal.avgAbsErrorPts.toStringAsFixed(1)} pts • Auto-Cal ON',
+                        style: QuantTheme.mono(
+                            size: 8.5, color: QuantTheme.textSecondary),
+                      ),
+                      if (lifeSt.lastAutoSyncNote != 'Idle') ...[
+                        const SizedBox(height: 2),
+                        Text(
+                          'Auto Lifecycle: ${lifeSt.lastAutoSyncNote}',
                           style: QuantTheme.mono(
-                              size: 8.8,
-                              color: QuantTheme.textSecondary,
-                              weight: FontWeight.w800)),
-                    ],
-                  ),
-                  const SizedBox(height: 5),
-                  if (spikes.isEmpty)
-                    Text(
-                      'Scanning closed 1m option candles for pre-spike squeeze & IV buildup...',
-                      style: QuantTheme.label(size: 10),
-                    )
-                  else
-                    ...spikes.map((s) {
-                      final tInfo = formatIstTimeAndAge(s.minuteBucketMs, nowMs);
-                      final isCall = s.optionType.toUpperCase() == 'CE';
-                      final liveNow = _resolveLiveLtp(s.strike, isCall);
-                      final followDelta =
-                          liveNow != null ? (liveNow - s.closePrem) : null;
-                      final followStr = followDelta != null
-                          ? ' → ₹${liveNow!.toStringAsFixed(1)} (${followDelta >= 0 ? "+" : ""}${followDelta.toStringAsFixed(1)})'
-                          : '';
-                      final followCol = followDelta == null
-                          ? QuantTheme.positive
-                          : (followDelta >= 0
-                              ? QuantTheme.positive
-                              : QuantTheme.negative);
-
-                      return Opacity(
-                        opacity: tInfo.isStale ? 0.52 : 1.0,
-                        child: GestureDetector(
-                          onTap: () => _openStrikePopup(
-                            context,
-                            strike: s.strike,
-                            optionType: s.optionType,
-                            expiry: s.expiry,
-                            contractId: s.contractId,
-                            refPrice: liveNow ?? s.closePrem,
-                          ),
-                          child: Container(
-                            width: double.infinity,
-                            margin: const EdgeInsets.only(bottom: 5),
-                            padding: const EdgeInsets.symmetric(
-                                horizontal: 8, vertical: 6),
-                            decoration: BoxDecoration(
-                              color: QuantTheme.positive.withOpacity(0.07),
-                              borderRadius: BorderRadius.circular(8),
-                              border: Border.all(
-                                color: (tInfo.isStale
-                                        ? QuantTheme.border
-                                        : QuantTheme.positive.withOpacity(0.45)),
-                              ),
+                              size: 8.0,
+                              color: QuantTheme.positive,
+                              weight: FontWeight.w700),
+                        ),
+                      ],
+                      const Divider(color: QuantTheme.border, height: 14),
+                      Row(
+                        mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                        children: [
+                          Expanded(
+                            child: Text(
+                              'PRE-SPIKE IGNITION RADAR (GATE ≥${psCal.minIgnitionThreshold.toStringAsFixed(0)}%)',
+                              style: QuantTheme.mono(
+                                  size: 8.6,
+                                  color: QuantTheme.textSecondary,
+                                  weight: FontWeight.w800),
                             ),
-                            child: Column(
-                              crossAxisAlignment: CrossAxisAlignment.start,
-                              children: [
-                                Row(
-                                  mainAxisAlignment:
-                                      MainAxisAlignment.spaceBetween,
+                          ),
+                          GestureDetector(
+                            onTap: () => PreSpikeHistorySheet.show(context,
+                                index: index),
+                            child: Text(
+                              'VIEW LOG →',
+                              style: QuantTheme.mono(
+                                  size: 8.4,
+                                  color: QuantTheme.headerNavy,
+                                  weight: FontWeight.w800),
+                            ),
+                          ),
+                        ],
+                      ),
+                      const SizedBox(height: 5),
+                      if (spikes.isEmpty)
+                        Text(
+                          'No Pre-Spike ignitions logged yet for ${index.label}. Auto-scanning closed 1m candles...',
+                          style: QuantTheme.label(size: 10),
+                        )
+                      else
+                        ...spikes.map((s) {
+                          final tInfo =
+                              formatIstTimeAndAge(s.minuteBucketMs, nowMs);
+                          final isCall = s.optionType.toUpperCase() == 'CE';
+                          final liveNow = _resolveLiveLtp(s.strike, isCall);
+                          final followDelta = liveNow != null
+                              ? (liveNow - s.priceLevel)
+                              : null;
+                          final followStr = followDelta != null
+                              ? ' → ₹${liveNow!.toStringAsFixed(1)} (${followDelta >= 0 ? "+" : ""}${followDelta.toStringAsFixed(1)})'
+                              : '';
+                          final followCol = followDelta == null
+                              ? QuantTheme.positive
+                              : (followDelta >= 0
+                                  ? QuantTheme.positive
+                                  : QuantTheme.negative);
+
+                          return Opacity(
+                            opacity: tInfo.isStale ? 0.58 : 1.0,
+                            child: GestureDetector(
+                              onTap: () => _openStrikePopup(
+                                context,
+                                strike: s.strike,
+                                optionType: s.optionType,
+                                expiry: s.expiry,
+                                contractId: s.contractId,
+                                refPrice: liveNow ?? s.priceLevel,
+                              ),
+                              child: Container(
+                                width: double.infinity,
+                                margin: const EdgeInsets.only(bottom: 5),
+                                padding: const EdgeInsets.symmetric(
+                                    horizontal: 8, vertical: 6),
+                                decoration: BoxDecoration(
+                                  color: QuantTheme.positive.withOpacity(0.07),
+                                  borderRadius: BorderRadius.circular(8),
+                                  border: Border.all(
+                                    color: tInfo.isStale
+                                        ? QuantTheme.border
+                                        : QuantTheme.positive.withOpacity(0.45),
+                                  ),
+                                ),
+                                child: Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
                                   children: [
-                                    Expanded(
-                                      child: Text(
-                                        '⚡ ${s.strike} ${s.optionType} @ ₹${s.closePrem.toStringAsFixed(1)}$followStr',
-                                        style: QuantTheme.mono(
-                                          size: 9.5,
-                                          color: followCol,
-                                          weight: FontWeight.w800,
+                                    Row(
+                                      mainAxisAlignment:
+                                          MainAxisAlignment.spaceBetween,
+                                      children: [
+                                        Expanded(
+                                          child: Text(
+                                            '⚡ ${s.strike} ${s.optionType} @ ₹${s.priceLevel.toStringAsFixed(1)}$followStr',
+                                            style: QuantTheme.mono(
+                                              size: 9.4,
+                                              color: followCol,
+                                              weight: FontWeight.w800,
+                                            ),
+                                          ),
                                         ),
-                                      ),
+                                        Container(
+                                          padding: const EdgeInsets.symmetric(
+                                              horizontal: 5, vertical: 1.5),
+                                          decoration: BoxDecoration(
+                                            color: QuantTheme.headerNavy
+                                                .withOpacity(0.10),
+                                            borderRadius:
+                                                BorderRadius.circular(4),
+                                          ),
+                                          child: Text(
+                                            '${tInfo.istTime} • ${tInfo.ageText}',
+                                            style: QuantTheme.mono(
+                                              size: 8.1,
+                                              color: QuantTheme.headerNavy,
+                                              weight: FontWeight.w800,
+                                            ),
+                                          ),
+                                        ),
+                                      ],
                                     ),
-                                    Container(
-                                      padding: const EdgeInsets.symmetric(
-                                          horizontal: 5, vertical: 1.5),
-                                      decoration: BoxDecoration(
-                                        color: QuantTheme.headerNavy
-                                            .withOpacity(0.10),
-                                        borderRadius: BorderRadius.circular(4),
-                                      ),
-                                      child: Text(
-                                        '${tInfo.istTime} • ${tInfo.ageText}',
-                                        style: QuantTheme.mono(
+                                    const SizedBox(height: 2),
+                                    Text(
+                                      'Ignition ${s.ignitionScore.toStringAsFixed(0)}% • Vol ${s.volRatio.toStringAsFixed(1)}x • ΔIV ${s.deltaIv >= 0 ? "+" : ""}${s.deltaIv.toStringAsFixed(1)}%${s.geometryNote.isNotEmpty ? " • ${s.geometryNote}" : ""}',
+                                      style: QuantTheme.mono(
                                           size: 8.2,
-                                          color: QuantTheme.headerNavy,
-                                          weight: FontWeight.w800,
-                                        ),
-                                      ),
+                                          color: QuantTheme.textSecondary),
                                     ),
                                   ],
                                 ),
-                                const SizedBox(height: 2),
-                                Text(
-                                  'Ignition ${s.ignitionScore.toStringAsFixed(0)}% • Vol ${s.volRatio.toStringAsFixed(1)}x • ΔIV ${s.deltaIv >= 0 ? "+" : ""}${s.deltaIv.toStringAsFixed(1)}% • Tap to open Chart',
-                                  style: QuantTheme.mono(
-                                      size: 8.4,
-                                      color: QuantTheme.textSecondary),
-                                ),
-                              ],
+                              ),
                             ),
-                          ),
+                          );
+                        }),
+                      const SizedBox(height: 6),
+                      Text(
+                        'INSTITUTIONAL ENTRY PRICE-POINT LABELS (TAP FOR CHART)',
+                        style: QuantTheme.mono(
+                            size: 8.6,
+                            color: QuantTheme.textSecondary,
+                            weight: FontWeight.w800),
+                      ),
+                      const SizedBox(height: 5),
+                      if (prints.isEmpty)
+                        Text(
+                          'Watching live 1m OI + Volume (≥2.2x) for INST LONG / INST SHORT price points...',
+                          style: QuantTheme.label(size: 10),
+                        )
+                      else
+                        Wrap(
+                          spacing: 5,
+                          runSpacing: 5,
+                          children: prints.map((f) {
+                            final tInfo =
+                                formatIstTimeAndAge(f.minuteBucketMs, nowMs);
+                            final col = f.isBullish
+                                ? QuantTheme.positive
+                                : QuantTheme.negative;
+                            return Opacity(
+                              opacity: tInfo.isStale ? 0.58 : 1.0,
+                              child: GestureDetector(
+                                onTap: () => _openStrikePopup(
+                                  context,
+                                  strike: f.strike,
+                                  optionType: f.optionType,
+                                  expiry: f.expiry,
+                                  contractId: f.contractId,
+                                  refPrice: f.priceLevel,
+                                ),
+                                child: Container(
+                                  padding: const EdgeInsets.symmetric(
+                                      horizontal: 7, vertical: 4),
+                                  decoration: BoxDecoration(
+                                    color: col.withOpacity(0.10),
+                                    borderRadius: BorderRadius.circular(6),
+                                    border: Border.all(
+                                        color: col.withOpacity(0.45)),
+                                  ),
+                                  child: Text(
+                                    '${tInfo.istTime.replaceAll(" IST", "")} (${tInfo.ageText}) • ${f.strike}${f.optionType} ${f.tagLabel} (${f.oiDelta >= 0 ? "+" : ""}${f.oiDelta} OI)',
+                                    style: QuantTheme.mono(
+                                      size: 8.6,
+                                      color: col,
+                                      weight: FontWeight.w800,
+                                    ),
+                                  ),
+                                ),
+                              ),
+                            );
+                          }).toList(),
                         ),
-                      );
-                    }),
-                  const SizedBox(height: 6),
-                  Text('INSTITUTIONAL ENTRY PRICE-POINT LABELS (TAP FOR CHART)',
-                      style: QuantTheme.mono(
-                          size: 8.8,
-                          color: QuantTheme.textSecondary,
-                          weight: FontWeight.w800)),
-                  const SizedBox(height: 5),
-                  if (prints.isEmpty)
-                    Text(
-                      'Watching live 1m OI + Volume (≥2.2x) for INST LONG / INST SHORT price points...',
-                      style: QuantTheme.label(size: 10),
-                    )
-                  else
-                    Wrap(
-                      spacing: 5,
-                      runSpacing: 5,
-                      children: prints.map((f) {
-                        final tInfo =
-                            formatIstTimeAndAge(f.minuteBucketMs, nowMs);
-                        final isBull =
-                            f.type == InstitutionalFootprintType.instLong ||
-                                f.type ==
-                                    InstitutionalFootprintType.shortCovering;
-                        final col =
-                            isBull ? QuantTheme.positive : QuantTheme.negative;
-                        return Opacity(
-                          opacity: tInfo.isStale ? 0.52 : 1.0,
-                          child: GestureDetector(
-                            onTap: () => _openStrikePopup(
-                              context,
-                              strike: f.strike,
-                              optionType: f.optionType,
-                              expiry: f.expiry,
-                              contractId: f.contractId,
-                              refPrice: f.priceLevel,
-                            ),
-                            child: Container(
-                              padding: const EdgeInsets.symmetric(
-                                  horizontal: 7, vertical: 4),
-                              decoration: BoxDecoration(
-                                color: col.withOpacity(0.10),
-                                borderRadius: BorderRadius.circular(6),
-                                border: Border.all(color: col.withOpacity(0.45)),
-                              ),
-                              child: Text(
-                                '${tInfo.istTime.replaceAll(" IST", "")} (${tInfo.ageText}) • ${f.strike}${f.optionType} ${f.priceTag} (${f.oiDelta >= 0 ? "+" : ""}${f.oiDelta} OI)',
-                                style: QuantTheme.mono(
-                                  size: 8.8,
-                                  color: col,
-                                  weight: FontWeight.w800,
-                                ),
-                              ),
-                            ),
-                          ),
-                        );
-                      }).toList(),
-                    ),
-                ],
-              ),
+                    ],
+                  ),
+                );
+              },
             );
           },
         );
@@ -400,7 +412,32 @@ class PreSpikeInstitutionalCard extends StatelessWidget {
     );
   }
 
-  Widget _verdictPill(String title, KronosMiniVerdict? v) {
+  Widget _miniBtn(String text, Color bg, VoidCallback onTap) {
+    return GestureDetector(
+      onTap: onTap,
+      child: Container(
+        padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 3),
+        decoration: BoxDecoration(
+          color: bg,
+          borderRadius: BorderRadius.circular(5),
+        ),
+        child: Text(
+          text,
+          style: QuantTheme.mono(
+            size: 8.0,
+            color: Colors.white,
+            weight: FontWeight.w800,
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _simpleKronosBox(String title, KronosMiniVerdict? v, double liveSpot) {
+    final fmt = AutoQuantLifecycleEngine.formatSimpleKronosView(
+      v,
+      fallbackSpot: liveSpot,
+    );
     final Color col = v == null
         ? QuantTheme.textSecondary
         : (v.bias == KronosMiniBias.bullish
@@ -408,29 +445,60 @@ class PreSpikeInstitutionalCard extends StatelessWidget {
             : (v.bias == KronosMiniBias.bearish
                 ? QuantTheme.negative
                 : QuantTheme.warning));
-    final txt = v == null
-        ? 'Waiting close...'
-        : '${v.bias.shortLabel} ${v.confidencePct.toStringAsFixed(0)}% (${v.regimeTag})';
+
     return Expanded(
       child: Container(
         padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
         decoration: BoxDecoration(
           color: QuantTheme.bgMain,
           borderRadius: BorderRadius.circular(8),
-          border: Border.all(color: col.withOpacity(0.4)),
+          border: Border.all(color: col.withOpacity(0.42)),
         ),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            Text(title,
-                style: QuantTheme.mono(
-                    size: 8.5,
-                    color: QuantTheme.textSecondary,
-                    weight: FontWeight.w700)),
-            const SizedBox(height: 2),
-            Text(txt,
-                style: QuantTheme.mono(
-                    size: 9.5, color: col, weight: FontWeight.w800)),
+            Row(
+              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+              children: [
+                Flexible(
+                  child: Text(
+                    title,
+                    overflow: TextOverflow.ellipsis,
+                    style: QuantTheme.mono(
+                      size: 7.8,
+                      color: QuantTheme.textSecondary,
+                      weight: FontWeight.w700,
+                    ),
+                  ),
+                ),
+                Text(
+                  fmt.biasLine,
+                  style: QuantTheme.mono(
+                    size: 7.9,
+                    color: col,
+                    weight: FontWeight.w800,
+                  ),
+                ),
+              ],
+            ),
+            const SizedBox(height: 3),
+            Text(
+              fmt.closeLine,
+              style: QuantTheme.mono(
+                size: 8.5,
+                color: QuantTheme.textPrimary,
+                weight: FontWeight.w700,
+              ),
+            ),
+            const SizedBox(height: 1.5),
+            Text(
+              fmt.targetLine,
+              style: QuantTheme.mono(
+                size: 8.8,
+                color: col,
+                weight: FontWeight.w800,
+              ),
+            ),
           ],
         ),
       ),
