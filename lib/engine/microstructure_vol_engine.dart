@@ -632,7 +632,7 @@ class MicrostructureVolEngine {
         isCall: isCall,
         nowMs: nowMs,
       );
-      if (g != null && g.iv > 1.0 && g.iv < 150.0) ivs.add(g.iv);
+      final ivVal = g?.iv; if (ivVal != null && ivVal > 1.0 && ivVal < 150.0) ivs.add(ivVal);
     }
     if (ivs.isEmpty) return TermStructureSnapshot.empty;
 
