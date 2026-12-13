@@ -2,6 +2,7 @@ import 'dart:math' as math;
 import '../core/models.dart';
 import '../data/forever_db.dart';
 import '../data/instrument_master_service.dart';
+import 'microstructure_vol_engine.dart';
 import 'mtf_strategy_engine.dart';
 import 'option_vwap_ema_engine.dart';
 import 'risk_engine.dart';
@@ -692,7 +693,11 @@ class BacktestEngine {
         entryPremium: rawEntry,
         exitPremium: rawExit,
         quantity: qty,
-        spreadPct: fillBar.spreadPct ?? 0.25,
+        spreadPct: MicrostructureVolEngine.estimateBacktestSpreadPct(
+          recordedSpreadPct: fillBar.spreadPct,
+          ownTimeline: ownTimeline,
+          fillIdx: fillIdx,
+        ),
         barVolume: fillBar.intervalVolume > 0 ? fillBar.intervalVolume : 1000,
       );
 

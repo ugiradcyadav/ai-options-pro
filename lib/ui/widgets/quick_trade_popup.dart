@@ -7,6 +7,7 @@ import '../../data/market_data_engine.dart';
 import '../../engine/kronos_mini_engine.dart';
 import '../../engine/pre_spike_institutional_engine.dart';
 import '../../engine/live_trade_bracket_manager.dart';
+import '../../engine/microstructure_vol_engine.dart';
 import '../../engine/mtf_sr_zones_engine.dart';
 import '../../engine/option_vwap_ema_engine.dart';
 import '../../engine/risk_engine.dart';
@@ -555,6 +556,37 @@ class _QuickTradeSheetState extends State<_QuickTradeSheet> {
                               color: QuantTheme.textSecondary,
                             ),
                           ),
+                          Builder(builder: (_) {
+                            final volDay = widget.isCall ? r.ceVolume : r.peVolume;
+                            final optIv = widget.isCall ? r.ceIv : r.peIv;
+                            final ms = MicrostructureVolEngine.instance
+                                .evaluateContractMicrostructure(
+                              token: _token,
+                              ltp: ltp,
+                              currentSpreadPct: spreadPct,
+                              orderQty: r.lotSize,
+                              lotSize: r.lotSize,
+                              dailyVolume: volDay,
+                              annualizedIvPct: optIv,
+                            );
+                            if (ms.maxSafeLots <= 0) return const SizedBox.shrink();
+                            final mCol = ms.isWideSpreadAlert
+                                ? QuantTheme.negative
+                                : (ms.statusLabel == 'THIN IMPACT'
+                                    ? QuantTheme.warning
+                                    : QuantTheme.positive);
+                            return Padding(
+                              padding: const EdgeInsets.only(top: 2),
+                              child: Text(
+                                '${ms.statusLabel} • Sqrt Impact ₹${ms.impactPtsPerLot.toStringAsFixed(2)} (${ms.impactPctPerLot.toStringAsFixed(2)}%) • Safe ≤${ms.maxSafeLots}L',
+                                style: QuantTheme.mono(
+                                  size: 8.3,
+                                  color: mCol,
+                                  weight: FontWeight.w800,
+                                ),
+                              ),
+                            );
+                          }),
                         ],
                       ),
                     ),

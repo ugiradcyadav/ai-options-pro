@@ -26,6 +26,7 @@ import 'package:ai_options_pro/engine/pre_spike_institutional_engine.dart';
 import 'package:ai_options_pro/engine/monthly_institutional_tracker.dart';
 import 'dart:math' as math;
 import 'package:ai_options_pro/engine/mtf_sr_zones_engine.dart';
+import 'package:ai_options_pro/engine/microstructure_vol_engine.dart';
 import 'package:ai_options_pro/engine/quant_edge_analytics_engine.dart';
 import 'package:ai_options_pro/engine/williams_fractal_engine.dart';
 import 'package:ai_options_pro/ui/widgets/index_spot_chart_sheet.dart';
@@ -2490,6 +2491,205 @@ void main() {
       expect(goodRep.observedAnnualSharpe, greaterThan(goodRep.expectedMaxLuckSharpe));
       expect(goodRep.deflatedSharpeProbPct, greaterThanOrEqualTo(80.0));
       expect(goodRep.verdictLabel, equals('ROBUST EDGE'));
+    });
+  });
+
+  group('Step 16: Microstructure & Vol Surface (Kyle Lambda, Glosten-Milgrom, Sqrt Law, Roll, Term, GARCH, Local VIX, OU & Pair Z)', () {
+    test('Kyle Lambda detects sudden informed institutional impact jump', () {
+      final baseMs = DateTime.utc(2026, 12, 11, 4, 0).millisecondsSinceEpoch;
+      final optBars = <SessionOptionBar>[];
+      // 20 calm baseline bars: ~0.4% move on 5000 vol
+      for (int i = 0; i < 20; i++) {
+        optBars.add(SessionOptionBar(
+          minuteBucketMs: baseMs + i * 60000,
+          open: 100.0,
+          high: 100.6,
+          low: 99.6,
+          close: i.isEven ? 100.4 : 99.6,
+          barVolume: 5000,
+        ));
+      }
+      // 5 informed breakout bars: +3.5% move on thin 1500 vol -> high lambda & positive signed flow!
+      for (int i = 20; i < 25; i++) {
+        optBars.add(SessionOptionBar(
+          minuteBucketMs: baseMs + i * 60000,
+          open: 100.0,
+          high: 104.0,
+          low: 99.8,
+          close: 103.5,
+          barVolume: 1500,
+        ));
+      }
+      final kl = MicrostructureVolEngine.computeKylesLambda(
+        optionBars: optBars,
+        spotBars: const [],
+      );
+      expect(kl.lambdaRatio, greaterThan(2.0));
+      expect(kl.regimeLabel, equals('INFORMED FLOW ↑'));
+    });
+
+    test('Glosten-Milgrom flags wide spreads & Square-Root Law computes pre-trade impact + safe lot capacity', () {
+      final clean = MicrostructureVolEngine.computePreTradeMicrostructure(
+        ltp: 140.0,
+        currentSpreadPct: 0.22,
+        medianSpreadPct: 0.20,
+        orderQty: 75,
+        lotSize: 75,
+        dailyVolume: 500000,
+      );
+      expect(clean.isWideSpreadAlert, isFalse);
+      expect(clean.statusLabel, equals('CLEAN LIQUIDITY'));
+      expect(clean.maxSafeLots, greaterThan(5));
+
+      final wide = MicrostructureVolEngine.computePreTradeMicrostructure(
+        ltp: 140.0,
+        currentSpreadPct: 1.15,
+        medianSpreadPct: 0.25,
+        orderQty: 750,
+        lotSize: 75,
+        dailyVolume: 20000,
+      );
+      expect(wide.isWideSpreadAlert, isTrue);
+      expect(wide.statusLabel, equals('WIDE SPREAD (GM RISK)'));
+      expect(wide.impactPctPerLot, greaterThan(clean.impactPctPerLot));
+    });
+
+    test('Roll Model estimates effective spread from bid-ask bouncing close prices', () {
+      // Exact +/- 0.50 bounce around 100.0 => true spread = 1.00 pt = 1.00%
+      final bouncing = <double>[
+        for (int i = 0; i < 30; i++) i.isEven ? 100.5 : 99.5,
+      ];
+      final rollPct = MicrostructureVolEngine.computeRollEffectiveSpreadPct(bouncing);
+      expect(rollPct, isNotNull);
+      expect(rollPct!, closeTo(1.0, 0.15));
+    });
+
+    test('Term Structure, GARCH(1,1), Model-Free Local VIX, OU Half-Life & NIFTY/BNF Pair Z-Score compute accurately', () {
+      // 1) Term Structure Contango vs Backwardation
+      final back = MicrostructureVolEngine.classifyTermStructure(
+        weeklyAtmIvPct: 18.5,
+        monthlyAtmIvPct: 14.2,
+      );
+      expect(back.regimeLabel, equals('BACKWARDATION (CRUSH RISK)'));
+      final cont = MicrostructureVolEngine.classifyTermStructure(
+        weeklyAtmIvPct: 12.0,
+        monthlyAtmIvPct: 14.5,
+      );
+      expect(cont.regimeLabel, equals('CONTANGO'));
+
+      // 2) GARCH(1,1) + OU Half-Life + NIFTY/BNF Pair Z-Score
+      final baseMs = DateTime.utc(2026, 12, 11, 4, 0).millisecondsSinceEpoch;
+      final niftyBars = <OneMinEnrichedBar>[];
+      final bnfBars = <OneMinEnrichedBar>[];
+      double nf = 25500.0;
+      double bnf = 53000.0;
+      for (int i = 0; i < 40; i++) {
+        // Mean-reverting oscillation around 25500 for OU test, then NIFTY spikes at end for Pair Z!
+        nf = 25500.0 + (i >= 36 ? 90.0 : (i.isEven ? 12.0 : -12.0));
+        bnf = 53000.0 + (i.isEven ? 20.0 : -20.0);
+        niftyBars.add(OneMinEnrichedBar(
+          timestampMs: baseMs + i * 60000,
+          contractId: 'SPOT_NIFTY',
+          indexName: 'NIFTY 50',
+          expiry: '2026-12-15',
+          strike: 0,
+          optionType: 'SPOT',
+          strikeOffset: 0,
+          underlyingSpot: nf,
+          open: nf,
+          high: nf + 4,
+          low: nf - 4,
+          close: nf,
+          intervalVolume: 1200,
+          absoluteOi: 0,
+          delta: 1.0,
+          gamma: 0.0,
+          theta: 0.0,
+          vega: 0.0,
+        ));
+        bnfBars.add(OneMinEnrichedBar(
+          timestampMs: baseMs + i * 60000,
+          contractId: 'SPOT_BANKNIFTY',
+          indexName: 'BANK NIFTY',
+          expiry: '2026-12-15',
+          strike: 0,
+          optionType: 'SPOT',
+          strikeOffset: 0,
+          underlyingSpot: bnf,
+          open: bnf,
+          high: bnf + 8,
+          low: bnf - 8,
+          close: bnf,
+          intervalVolume: 1200,
+          absoluteOi: 0,
+          delta: 1.0,
+          gamma: 0.0,
+          theta: 0.0,
+          vega: 0.0,
+        ));
+      }
+
+      final garch = MicrostructureVolEngine.computeGarch11Forecast(
+        spotBars: niftyBars,
+        atmIvPct: 14.0,
+      );
+      expect(garch.forecastVolPct, greaterThan(5.0));
+      expect(garch.returnsUsed, greaterThan(20));
+
+      final ou = MicrostructureVolEngine.computeOuHalfLifeFromSpot(
+        spotBars: niftyBars.sublist(0, 35),
+      );
+      expect(ou.halfLifeMinutes, greaterThan(0.0));
+      expect(ou.halfLifeMinutes, lessThan(15.0));
+
+      final pair = MicrostructureVolEngine.computeNiftyBnfZScore(
+        niftySpotBars: niftyBars,
+        bankNiftySpotBars: bnfBars,
+      );
+      expect(pair.barsAligned, equals(40));
+      expect(pair.zScore, greaterThan(1.5));
+      expect(pair.regimeLabel, equals('NIFTY LEAD (+Z)'));
+
+      // 3) Model-Free Local VIX (Variance Swap 1/K^2 replication across OTM strikes)
+      final chain = <StrikeRowSnapshot>[
+        for (int off = -3; off <= 3; off++)
+          StrikeRowSnapshot(
+            strike: 25500 + off * 50,
+            offset: off,
+            ceSecurityId: 'C$off',
+            peSecurityId: 'P$off',
+            ceTradingSymbol: 'CE',
+            peTradingSymbol: 'PE',
+            lotSize: 75,
+            ceLtp: math.max(12.0, 145.0 - off * 28.0 + off * off * 3.5),
+            peLtp: math.max(12.0, 145.0 + off * 28.0 + off * off * 4.2),
+            ceOi: 10000,
+            peOi: 10000,
+            ceVolume: 2000,
+            peVolume: 2000,
+            ceIv: 14.0,
+            peIv: 14.5,
+            ceDelta: 0.5,
+            peDelta: -0.5,
+            ceGamma: 0.001,
+            peGamma: 0.001,
+            ceTheta: -12.0,
+            peTheta: -12.0,
+            ceVega: 7.0,
+            peVega: 7.0,
+            source: 'TEST',
+            exchangeTimestampMs: 0,
+            receivedAtMs: 0,
+          ),
+      ];
+      final vix = MicrostructureVolEngine.computeModelFreeFairVol(
+        spot: 25500.0,
+        timeToExpiryYears: 5.0 / 365.0,
+        chainRows: chain,
+        atmIvPct: 14.0,
+      );
+      expect(vix.strikesUsed, greaterThanOrEqualTo(5));
+      expect(vix.fairVolPct, greaterThan(5.0));
     });
   });
 }

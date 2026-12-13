@@ -19,6 +19,7 @@ import '../engine/exit_manager.dart';
 import '../engine/journal_coach_engine.dart';
 import '../engine/kronos_mini_engine.dart';
 import '../engine/monthly_institutional_tracker.dart';
+import '../engine/microstructure_vol_engine.dart';
 import '../engine/quant_edge_analytics_engine.dart';
 import '../engine/minor_intel_engine.dart';
 import '../engine/mtf_strategy_engine.dart';
@@ -371,6 +372,14 @@ class AppState extends ChangeNotifier {
       index: selectedIndex,
       spot: spot,
       expiryIso: MarketDataEngine.instance.selectedExpiry[selectedIndex] ?? '',
+      chainRows: rows,
+      spotBars: _pureSpotBars.isNotEmpty ? _pureSpotBars : spotBars,
+    );
+    // Step 16: Live Microstructure & Vol Surface (Kyle Lambda, GARCH, Local VIX, Term Structure, OU, Pair Z)
+    MicrostructureVolEngine.instance.evaluateAndStore(
+      index: selectedIndex,
+      spot: spot,
+      weeklyExpiryIso: MarketDataEngine.instance.selectedExpiry[selectedIndex] ?? '',
       chainRows: rows,
       spotBars: _pureSpotBars.isNotEmpty ? _pureSpotBars : spotBars,
     );
