@@ -11,7 +11,7 @@ class ForeverDatabase {
   static final ForeverDatabase instance = ForeverDatabase._();
   ForeverDatabase._();
 
-  static const int _dbVersion = 9;
+  static const int _dbVersion = 10;
   static const String _dbFileName = 'ai_options_pro_forever.db';
   Database? _db;
 
@@ -37,10 +37,14 @@ class ForeverDatabase {
     await _createIvDailyHistoryTable(db);
     await _createStep8IntelligenceTables(db);
     await _createStep9MonthlyInstitutionalTables(db);
+    await _createStep17PatternScorecardTable(db);
   }
 
   Future<void> _onUpgrade(
       Database db, int oldVersion, int newVersion) async {
+    if (oldVersion < 10) {
+      await _createStep17PatternScorecardTable(db);
+    }
     if (oldVersion < 9) {
       await _createStep9MonthlyInstitutionalTables(db);
     }
@@ -922,6 +926,7 @@ class ForeverDatabase {
     'institutional_footprints',
     'monthly_expiry_oi_ledger',
     'participant_oi_history',
+    'pattern_forward_scorecard',
   ];
 
   Future<Map<String, List<DbRow>>> exportAllTablesForVault() async {
@@ -1732,6 +1737,191 @@ class ForeverDatabase {
     } catch (_err, _st) {
       AppErrorLogger.record('forever_db', _err, _st);
       return const {};
+    }
+  }
+
+  Future<void> _createStep17PatternScorecardTable(Database db) async {
+    await db.execute(
+      'CREATE TABLE IF NOT EXISTS pattern_forward_scorecard ('
+      'event_key TEXT PRIMARY KEY, '
+      'source_type TEXT NOT NULL, '
+      'pattern_name TEXT NOT NULL, '
+      'expected_dir INTEGER NOT NULL, '
+      'index_name TEXT NOT NULL, '
+      'contract_id TEXT NOT NULL, '
+      'strike INTEGER DEFAULT 0, '
+      'option_type TEXT DEFAULT "SPOT", '
+      'timeframe TEXT NOT NULL, '
+      'event_ts_ms INTEGER NOT NULL, '
+      'entry_price REAL NOT NULL, '
+      'body_share REAL DEFAULT 0, '
+      'upper_wick_share REAL DEFAULT 0, '
+      'lower_wick_share REAL DEFAULT 0, '
+      'context_score REAL DEFAULT 0, '
+      'context_note TEXT DEFAULT "", '
+      'fwd_5m_price REAL, '
+      'fwd_5m_ret_pct REAL, '
+      'fwd_5m_net_pct REAL, '
+      'fwd_5m_baseline_pct REAL, '
+      'fwd_5m_hit INTEGER, '
+      'fwd_15m_price REAL, '
+      'fwd_15m_ret_pct REAL, '
+      'fwd_15m_net_pct REAL, '
+      'fwd_15m_baseline_pct REAL, '
+      'fwd_15m_hit INTEGER, '
+      'scored_at_ms INTEGER'
+      ')',
+    );
+    await db.execute(
+      'CREATE INDEX IF NOT EXISTS idx_pfs_lookup ON pattern_forward_scorecard(index_name, source_type, event_ts_ms)',
+    );
+    await db.execute(
+      'CREATE INDEX IF NOT EXISTS idx_pfs_pending ON pattern_forward_scorecard(fwd_5m_hit, fwd_15m_hit, event_ts_ms)',
+    );
+  }
+
+  /// Inserts newly detected anomaly / pre-spike / institutional events once (immutable entry price).
+  Future<int> insertPatternForwardEventsIfMissing(List<DbRow> rows) async {
+    if (rows.isEmpty) return 0;
+    try {
+      final db = await database;
+      int inserted = 0;
+      await db.transaction((txn) async {
+        for (final r in rows) {
+          final id = await txn.insert(
+            'pattern_forward_scorecard',
+            r,
+            conflictAlgorithm: ConflictAlgorithm.ignore,
+          );
+          if (id > 0) inserted++;
+        }
+      });
+      return inserted;
+    } catch (_err, _st) {
+      AppErrorLogger.record('forever_db', _err, _st);
+      return 0;
+    }
+  }
+
+  /// Loads pending scorecard rows whose 5m or 15m forward return has not been scored yet.
+  Future<List<DbRow>> loadPendingPatternForwardEvents({
+    String? indexName,
+    int limit = 160,
+  }) async {
+    try {
+      final db = await database;
+      final where = (indexName != null && indexName.isNotEmpty)
+          ? 'index_name = ? AND (fwd_5m_hit IS NULL OR fwd_15m_hit IS NULL)'
+          : '(fwd_5m_hit IS NULL OR fwd_15m_hit IS NULL)';
+      final args = (indexName != null && indexName.isNotEmpty)
+          ? <Object>[indexName]
+          : null;
+      return await db.query(
+        'pattern_forward_scorecard',
+        where: where,
+        whereArgs: args,
+        orderBy: 'event_ts_ms ASC',
+        limit: limit,
+      );
+    } catch (_err, _st) {
+      AppErrorLogger.record('forever_db', _err, _st);
+      return const [];
+    }
+  }
+
+  /// Updates 5m and/or 15m forward return evaluation on a logged scorecard event.
+  Future<void> updatePatternForwardScore({
+    required String eventKey,
+    double? fwd5mPrice,
+    double? fwd5mRetPct,
+    double? fwd5mNetPct,
+    double? fwd5mBaselinePct,
+    int? fwd5mHit,
+    double? fwd15mPrice,
+    double? fwd15mRetPct,
+    double? fwd15mNetPct,
+    double? fwd15mBaselinePct,
+    int? fwd15mHit,
+    required int scoredAtMs,
+  }) async {
+    try {
+      final db = await database;
+      final vals = <String, Object?>{'scored_at_ms': scoredAtMs};
+      if (fwd5mPrice != null) vals['fwd_5m_price'] = fwd5mPrice;
+      if (fwd5mRetPct != null) vals['fwd_5m_ret_pct'] = fwd5mRetPct;
+      if (fwd5mNetPct != null) vals['fwd_5m_net_pct'] = fwd5mNetPct;
+      if (fwd5mBaselinePct != null) vals['fwd_5m_baseline_pct'] = fwd5mBaselinePct;
+      if (fwd5mHit != null) vals['fwd_5m_hit'] = fwd5mHit;
+      if (fwd15mPrice != null) vals['fwd_15m_price'] = fwd15mPrice;
+      if (fwd15mRetPct != null) vals['fwd_15m_ret_pct'] = fwd15mRetPct;
+      if (fwd15mNetPct != null) vals['fwd_15m_net_pct'] = fwd15mNetPct;
+      if (fwd15mBaselinePct != null) vals['fwd_15m_baseline_pct'] = fwd15mBaselinePct;
+      if (fwd15mHit != null) vals['fwd_15m_hit'] = fwd15mHit;
+      await db.update(
+        'pattern_forward_scorecard',
+        vals,
+        where: 'event_key = ?',
+        whereArgs: [eventKey],
+      );
+    } catch (_err, _st) {
+      AppErrorLogger.record('forever_db', _err, _st);
+    }
+  }
+
+  /// Loads logged pattern scorecard events for aggregation & UI inspection (newest first).
+  Future<List<DbRow>> loadPatternForwardEvents({
+    String? indexName,
+    String? sourceType,
+    int limit = 500,
+  }) async {
+    try {
+      final db = await database;
+      final parts = <String>[];
+      final args = <Object>[];
+      if (indexName != null && indexName.isNotEmpty) {
+        parts.add('index_name = ?');
+        args.add(indexName);
+      }
+      if (sourceType != null && sourceType.isNotEmpty) {
+        parts.add('source_type = ?');
+        args.add(sourceType);
+      }
+      return await db.query(
+        'pattern_forward_scorecard',
+        where: parts.isEmpty ? null : parts.join(' AND '),
+        whereArgs: args.isEmpty ? null : args,
+        orderBy: 'event_ts_ms DESC',
+        limit: limit,
+      );
+    } catch (_err, _st) {
+      AppErrorLogger.record('forever_db', _err, _st);
+      return const [];
+    }
+  }
+
+  /// Finds the first closed 1m bar close for [contractId] at or after [targetTsMs] (within +3m window).
+  Future<double?> findForwardBarClose({
+    required String contractId,
+    required int targetTsMs,
+    int maxWindowMs = 180000,
+  }) async {
+    if (contractId.isEmpty || targetTsMs <= 0) return null;
+    try {
+      final db = await database;
+      final rows = await db.query(
+        'one_min_bars',
+        columns: ['close'],
+        where: 'contract_id = ? AND timestamp_ms >= ? AND timestamp_ms <= ?',
+        whereArgs: [contractId, targetTsMs, targetTsMs + maxWindowMs],
+        orderBy: 'timestamp_ms ASC',
+        limit: 1,
+      );
+      if (rows.isEmpty) return null;
+      final c = (rows.first['close'] as num?)?.toDouble();
+      return (c != null && c > 0) ? c : null;
+    } catch (_err, _st) {
+      AppErrorLogger.record('forever_db', _err, _st);
+      return null;
     }
   }
 }

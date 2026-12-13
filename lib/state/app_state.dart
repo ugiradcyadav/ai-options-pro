@@ -20,6 +20,7 @@ import '../engine/journal_coach_engine.dart';
 import '../engine/kronos_mini_engine.dart';
 import '../engine/monthly_institutional_tracker.dart';
 import '../engine/microstructure_vol_engine.dart';
+import '../engine/pattern_scorecard_engine.dart';
 import '../engine/quant_edge_analytics_engine.dart';
 import '../engine/minor_intel_engine.dart';
 import '../engine/mtf_strategy_engine.dart';
@@ -159,6 +160,7 @@ class AppState extends ChangeNotifier {
     await BehavioralGuardrailsEngine.instance.loadConfig();
     await SignalSoundAlertEngine.instance.loadConfig();
     await KronosMiniEngine.instance.hydrateFromDbOnStartup();
+    unawaited(PatternScorecardEngine.instance.refreshCachedSummary());
     unawaited(KronosMiniEngine.instance.catchUpSpotGapAndRefresh(selectedIndex));
       if (loadedMl) {
         sadhuMlReport = SadhuMlEngine.instance.lastReport;
@@ -383,6 +385,11 @@ class AppState extends ChangeNotifier {
       chainRows: rows,
       spotBars: _pureSpotBars.isNotEmpty ? _pureSpotBars : spotBars,
     );
+    // Step 17: Log & score Spot Candle Anomalies, Pre-Spike Ignitions & Inst Footprints (5m/15m vs Baseline)
+    unawaited(PatternScorecardEngine.instance.processLiveAndScore(
+      index: selectedIndex,
+      spotBars: _pureSpotBars.isNotEmpty ? _pureSpotBars : spotBars,
+    ));
 
 
     // Detect unusual last closed spot candle (Absorption / Exhaustion / Liquidity Sweep)

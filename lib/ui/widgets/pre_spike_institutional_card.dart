@@ -6,6 +6,7 @@ import '../../engine/kronos_mini_engine.dart';
 import '../../engine/pre_spike_institutional_engine.dart';
 import '../theme/quant_theme.dart';
 import 'kronos_history_sheet.dart';
+import 'pattern_scorecard_sheet.dart';
 import 'quick_trade_popup.dart';
 
 class PreSpikeInstitutionalCard extends StatelessWidget {
@@ -160,6 +161,26 @@ class PreSpikeInstitutionalCard extends StatelessWidget {
                       Row(
                         mainAxisSize: MainAxisSize.min,
                         children: [
+                          GestureDetector(
+                            onTap: () => PatternScorecardSheet.show(context, index: index),
+                            child: Container(
+                              margin: const EdgeInsets.only(right: 4),
+                              padding: const EdgeInsets.symmetric(
+                                  horizontal: 6, vertical: 3),
+                              decoration: BoxDecoration(
+                                color: QuantTheme.positive,
+                                borderRadius: BorderRadius.circular(5),
+                              ),
+                              child: Text(
+                                'SCORE',
+                                style: QuantTheme.mono(
+                                  size: 8.2,
+                                  color: Colors.white,
+                                  weight: FontWeight.w800,
+                                ),
+                              ),
+                            ),
+                          ),
                           GestureDetector(
                             onTap: () => KronosHistorySheet.show(context, index: index),
                             child: Container(

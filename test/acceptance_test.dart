@@ -27,6 +27,7 @@ import 'package:ai_options_pro/engine/monthly_institutional_tracker.dart';
 import 'dart:math' as math;
 import 'package:ai_options_pro/engine/mtf_sr_zones_engine.dart';
 import 'package:ai_options_pro/engine/microstructure_vol_engine.dart';
+import 'package:ai_options_pro/engine/pattern_scorecard_engine.dart';
 import 'package:ai_options_pro/engine/quant_edge_analytics_engine.dart';
 import 'package:ai_options_pro/engine/williams_fractal_engine.dart';
 import 'package:ai_options_pro/ui/widgets/index_spot_chart_sheet.dart';
@@ -2690,6 +2691,136 @@ void main() {
       );
       expect(vix.strikesUsed, greaterThanOrEqualTo(5));
       expect(vix.fairVolPct, greaterThan(5.0));
+    });
+  });
+
+  group('Step 17: Anomaly & Pre-Spike Forward-Return Scorecard (Geometry + Net-of-Cost Edge vs Baseline)', () {
+    test('Normalizes OHLC candle geometry shares to 1.0 & classifies Liquidity Sweep / Absorption cleanly', () {
+      final g = PatternScorecardEngine.computeCandleGeometry(
+        open: 25600.0,
+        high: 25640.0,
+        low: 25590.0,
+        close: 25605.0,
+      );
+      // Range = 50, Body = 5 (0.10), UpperWick = 35 (0.70), LowerWick = 10 (0.20)
+      expect(g.bodyShare, closeTo(0.10, 0.005));
+      expect(g.upperWickShare, closeTo(0.70, 0.005));
+      expect(g.lowerWickShare, closeTo(0.20, 0.005));
+      expect(g.bodyShare + g.upperWickShare + g.lowerWickShare, closeTo(1.0, 0.01));
+
+      final baseMs = DateTime.utc(2026, 12, 11, 4, 0).millisecondsSinceEpoch;
+      final bars = <OneMinEnrichedBar>[];
+      // 16 calm bars around 25600 (range ~10 pts)
+      for (int i = 0; i < 16; i++) {
+        bars.add(OneMinEnrichedBar(
+          timestampMs: baseMs + i * 60000,
+          contractId: 'SPOT_NIFTY',
+          indexName: 'NIFTY 50',
+          expiry: '2026-12-15',
+          strike: 0,
+          optionType: 'SPOT',
+          strikeOffset: 0,
+          underlyingSpot: 25600.0,
+          open: 25598.0,
+          high: 25605.0,
+          low: 25595.0,
+          close: 25601.0,
+          intervalVolume: 1000,
+          absoluteOi: 0,
+          delta: 1.0,
+          gamma: 0.0,
+          theta: 0.0,
+          vega: 0.0,
+        ));
+      }
+      // Bar 16: spikes above 12-bar high (25605) to 25635, closes back below at 25602 -> LIQUIDITY_SWEEP_UP (-1)!
+      bars.add(OneMinEnrichedBar(
+        timestampMs: baseMs + 16 * 60000,
+        contractId: 'SPOT_NIFTY',
+        indexName: 'NIFTY 50',
+        expiry: '2026-12-15',
+        strike: 0,
+        optionType: 'SPOT',
+        strikeOffset: 0,
+        underlyingSpot: 25602.0,
+        open: 25601.0,
+        high: 25635.0,
+        low: 25599.0,
+        close: 25602.0,
+        intervalVolume: 2500,
+        absoluteOi: 0,
+        delta: 1.0,
+        gamma: 0.0,
+        theta: 0.0,
+        vega: 0.0,
+      ));
+
+      final det = PatternScorecardEngine.classifySpotBarAt(
+        sortedSpotBars: bars,
+        idx: 16,
+      );
+      expect(det, isNotNull);
+      expect(det!.patternName, equals('LIQUIDITY_SWEEP_UP'));
+      expect(det.expectedDir, equals(-1));
+    });
+
+    test('Scores 5m/15m net-of-cost returns vs baseline & separates PROVEN EDGE from NEGATIVE EDGE', () {
+      // Option Pre-Spike forward scoring deducts 0.65% friction
+      final optWin = PatternScorecardEngine.scoreForwardHorizon(
+        entryPrice: 100.0,
+        forwardPrice: 108.0,
+        expectedDir: 1,
+        isOptionPremium: true,
+      );
+      expect(optWin.rawPct, closeTo(8.0, 0.01));
+      expect(optWin.netPct, closeTo(7.35, 0.02));
+      expect(optWin.hit, equals(1));
+
+      final optTiny = PatternScorecardEngine.scoreForwardHorizon(
+        entryPrice: 100.0,
+        forwardPrice: 100.4, // +0.40% raw < 0.65% friction => net negative => MISS (0)!
+        expectedDir: 1,
+        isOptionPremium: true,
+      );
+      expect(optTiny.netPct, lessThan(0.0));
+      expect(optTiny.hit, equals(0));
+
+      // Aggregate 10 strong Pre-Spike CE rows vs 10 losing Exhaustion rows
+      final rows = <Map<String, dynamic>>[
+        for (int i = 0; i < 10; i++)
+          {
+            'source_type': 'PRE_SPIKE',
+            'pattern_name': 'PRE_SPIKE_CE',
+            'fwd_5m_hit': i < 7 ? 1 : 0,
+            'fwd_5m_ret_pct': i < 7 ? 6.5 : -2.0,
+            'fwd_5m_net_pct': i < 7 ? 5.85 : -2.65,
+            'fwd_5m_baseline_pct': 0.2,
+            'fwd_15m_hit': i < 7 ? 1 : 0,
+            'fwd_15m_ret_pct': i < 7 ? 9.0 : -3.0,
+            'fwd_15m_net_pct': i < 7 ? 8.35 : -3.65,
+            'fwd_15m_baseline_pct': 0.3,
+          },
+        for (int i = 0; i < 10; i++)
+          {
+            'source_type': 'SPOT_ANOMALY',
+            'pattern_name': 'BULLISH_EXHAUSTION',
+            'fwd_5m_hit': i < 3 ? 1 : 0,
+            'fwd_5m_ret_pct': i < 3 ? 0.12 : -0.18,
+            'fwd_5m_net_pct': i < 3 ? 0.09 : -0.21,
+            'fwd_5m_baseline_pct': 0.02,
+            'fwd_15m_hit': i < 3 ? 1 : 0,
+            'fwd_15m_ret_pct': i < 3 ? 0.15 : -0.25,
+            'fwd_15m_net_pct': i < 3 ? 0.12 : -0.28,
+            'fwd_15m_baseline_pct': 0.03,
+          },
+      ];
+      final summary = PatternScorecardEngine.summarizeRows(rows);
+      expect(summary.totalEvents, equals(20));
+      final preSpike = summary.categories.firstWhere((c) => c.patternName == 'PRE_SPIKE_CE');
+      final exhaust = summary.categories.firstWhere((c) => c.patternName == 'BULLISH_EXHAUSTION');
+      expect(preSpike.verdictLabel, equals('PROVEN EDGE'));
+      expect(preSpike.edgeVsBaseline5mPct, greaterThan(3.0));
+      expect(exhaust.verdictLabel, equals('NEGATIVE EDGE'));
     });
   });
 }

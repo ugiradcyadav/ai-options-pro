@@ -11,6 +11,7 @@ import '../../engine/quantstats_engine.dart';
 import '../../engine/strategy_settings.dart';
 import '../../state/app_state.dart';
 import '../theme/quant_theme.dart';
+import '../widgets/pattern_scorecard_sheet.dart';
 import '../widgets/tail_risk_overfit_card.dart';
 import '../widgets/v2_control_dialogs.dart';
 
@@ -344,6 +345,8 @@ class _BacktestScreenState extends State<BacktestScreen> {
           tradeLogs: rep?.tradeLogs ?? const [],
           startingCapitalInr: startCap,
         ),
+        const SizedBox(height: 12),
+        PatternScorecardSummaryCard(index: idx),
         const SizedBox(height: 12),
 
         // 3. Out-of-Sample Results & Equity Curve
