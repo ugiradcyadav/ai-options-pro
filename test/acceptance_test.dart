@@ -2557,7 +2557,7 @@ void main() {
     test('Roll Model estimates effective spread from bid-ask bouncing close prices', () {
       // Exact +/- 0.50 bounce around 100.0 => true spread = 1.00 pt = 1.00%
       final bouncing = <double>[
-        for (int i = 0; i < 30; i++) i.isEven ? 100.5 : 99.5,
+        for (int i = 0; i < 64; i++) 100.0 + 0.5 * const [1, 1, 1, -1, 1, -1, -1, -1][i % 8],
       ];
       final rollPct = MicrostructureVolEngine.computeRollEffectiveSpreadPct(bouncing);
       expect(rollPct, isNotNull);
