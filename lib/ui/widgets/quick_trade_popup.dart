@@ -663,7 +663,7 @@ class _QuickTradeSheetState extends State<_QuickTradeSheet> {
                       MarketDataEngine.instance.optionChainRows[widget.index] ?? const [];
                   double freshLtp = ltp;
                   for (final lr in liveRows) {
-                    if (lr.strike == widget.row.strike) {
+                    if (_token.isNotEmpty && (widget.isCall ? lr.ceSecurityId : lr.peSecurityId) == _token) {
                       final p = widget.isCall ? lr.ceLtp : lr.peLtp;
                       if (p > 0) freshLtp = p;
                       break;
