@@ -26,6 +26,12 @@ Future<void> main() async {
     DeviceOrientation.portraitUp,
     DeviceOrientation.portraitDown,
   ]);
+  SystemChrome.setSystemUIOverlayStyle(const SystemUiOverlayStyle(
+    statusBarColor: QuantTheme.commandNavy,
+    statusBarIconBrightness: Brightness.light,
+    systemNavigationBarColor: QuantTheme.commandNavy,
+    systemNavigationBarIconBrightness: Brightness.light,
+  ));
 
   runApp(const AiOptionsProApp());
   unawaited(_bootstrapOnDevice());
@@ -314,19 +320,21 @@ class _MainTerminalShellState extends State<MainTerminalShell>
       ),
       bottomNavigationBar: Container(
         decoration: const BoxDecoration(
-          color: QuantTheme.bgSecondary,
+          color: QuantTheme.commandNavy,
           border: Border(top: BorderSide(color: QuantTheme.border, width: 1.0)),
         ),
         child: BottomNavigationBar(
           currentIndex: _currentIndex,
           onTap: _switchToTab,
           type: BottomNavigationBarType.fixed,
-          backgroundColor: QuantTheme.bgSecondary,
-          selectedItemColor: QuantTheme.accent,
+          backgroundColor: QuantTheme.commandNavy,
+          selectedItemColor: QuantTheme.accentCyan,
           unselectedItemColor: QuantTheme.textSecondary,
           selectedLabelStyle:
-              QuantTheme.heading(size: 10, color: QuantTheme.accent),
+              QuantTheme.heading(size: 10, color: QuantTheme.accentCyan),
           unselectedLabelStyle: QuantTheme.label(size: 10),
+          selectedIconTheme: const IconThemeData(size: 23),
+          unselectedIconTheme: const IconThemeData(size: 20),
           items: const [
             BottomNavigationBarItem(
               icon: Icon(Icons.dashboard_outlined, size: 20),
