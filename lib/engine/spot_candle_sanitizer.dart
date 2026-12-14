@@ -130,7 +130,7 @@ class SpotCandleSanitizer {
     final baseCount = math.max(3, (sortedRanges.length * 0.6).round());
     final typicalRange = math.max(
       dedup.last.close * 0.00035, // ~9 pts on NIFTY
-      _median(sortedRanges.sublist(0, baseCount)),
+      math.min(_median(sortedRanges.sublist(0, baseCount)), dedup.last.close * 0.0010),
     );
 
     final suspectHighKeys = <int>{};
