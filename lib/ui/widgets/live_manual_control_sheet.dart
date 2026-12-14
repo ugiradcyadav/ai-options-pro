@@ -199,8 +199,7 @@ class _LiveManualControlBody extends StatelessWidget {
                     child: logs.isEmpty
                         ? Center(
                             child: Text(
-                              'No live or blocked orders logged yet.
-Tap any strike in Option Chain / Flow Tape / Pre-Spike to place a confirmed manual trade.',
+                              'No live or blocked orders logged yet.\nTap any strike in Option Chain / Flow Tape / Pre-Spike to place a confirmed manual trade.',
                               textAlign: TextAlign.center,
                               style: QuantTheme.label(size: 10.5),
                             ),
