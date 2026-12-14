@@ -33,6 +33,11 @@ class QuantTheme {
         onPrimary: Colors.white,
         onSurface: textPrimary,
       ),
+      pageTransitionsTheme: const PageTransitionsTheme(
+        builders: {
+          TargetPlatform.android: FadeUpwardsPageTransitionsBuilder(),
+        },
+      ),
       appBarTheme: const AppBarTheme(
         backgroundColor: headerNavy,
         foregroundColor: Colors.white,
@@ -231,12 +236,28 @@ class QuantMetricCell extends StatelessWidget {
       children: [
         Text(label, style: QuantTheme.label(size: 10)),
         const SizedBox(height: 3),
-        Text(
-          value,
-          style: QuantTheme.mono(
-            size: 12,
-            color: valueColor,
-            weight: FontWeight.w700,
+        AnimatedSwitcher(
+          duration: const Duration(milliseconds: 220),
+          switchInCurve: Curves.easeOutCubic,
+          switchOutCurve: Curves.easeInCubic,
+          transitionBuilder: (child, animation) => FadeTransition(
+            opacity: animation,
+            child: SlideTransition(
+              position: Tween<Offset>(
+                begin: const Offset(0, 0.14),
+                end: Offset.zero,
+              ).animate(animation),
+              child: child,
+            ),
+          ),
+          child: Text(
+            value,
+            key: ValueKey(value),
+            style: QuantTheme.mono(
+              size: 12,
+              color: valueColor,
+              weight: FontWeight.w700,
+            ),
           ),
         ),
       ],
