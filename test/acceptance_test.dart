@@ -1,3 +1,4 @@
+import 'package:ai_options_pro/engine/manual_live_execution_guard.dart';
 import 'dart:convert';
 import 'dart:typed_data';
 import 'package:flutter_test/flutter_test.dart';
@@ -3089,6 +3090,88 @@ void main() {
       );
       expect(r3.rejectedGlitch, isTrue);
       expect(r3.bars.last.low, greaterThan(25930.0));
+    });
+  });
+
+  group('Step 21: Manual-Only Live Execution Guard (Blocks Auto-Punch, Requires Fresh User Confirmation)', () {
+    test('Defaults to Live Manual Mode and blocks all automated bot/signal order attempts', () {
+      final guard = ManualLiveExecutionGuard.instance;
+      guard.setLiveExecutionEnabled(true);
+      expect(guard.isLiveExecutionEnabled, isTrue);
+      expect(guard.manualOnlyMode, isTrue);
+
+      for (final origin in [
+        OrderTriggerOrigin.autoSignal,
+        OrderTriggerOrigin.mlBot,
+        OrderTriggerOrigin.kronosAuto,
+        OrderTriggerOrigin.preSpikeAuto,
+        OrderTriggerOrigin.backgroundLoop,
+      ]) {
+        final res = guard.evaluateOrderPermission(
+          origin: origin,
+          contractId: '45001',
+          tradingSymbol: 'NIFTY26D1525900CE',
+          side: 'BUY',
+          quantity: 75,
+          price: 120.0,
+        );
+        expect(res.allowed, isFalse);
+        expect(res.reason, contains('BLOCKED'));
+      }
+    });
+
+    test('Authorizes manual user tap ONLY with fresh (<15s) single-use confirmation token', () {
+      final guard = ManualLiveExecutionGuard.instance;
+      guard.setLiveExecutionEnabled(true);
+      final t0 = DateTime.utc(2026, 12, 14, 5, 0).millisecondsSinceEpoch;
+
+      // Without token -> rejected
+      final noTok = guard.evaluateOrderPermission(
+        origin: OrderTriggerOrigin.userManualTap,
+        contractId: '45001',
+        tradingSymbol: 'NIFTY26D1525900CE',
+        side: 'BUY',
+        quantity: 75,
+        price: 120.0,
+        nowMs: t0,
+      );
+      expect(noTok.allowed, isFalse);
+
+      // Issue confirmation token from manual dialog
+      final tok = guard.issueUserConfirmationToken(
+        contractId: '45001',
+        tradingSymbol: 'NIFTY26D1525900CE',
+        side: 'BUY',
+        quantity: 75,
+        price: 120.0,
+        nowMs: t0,
+      );
+
+      // Valid within 15s -> allowed!
+      final ok = guard.evaluateOrderPermission(
+        origin: OrderTriggerOrigin.userManualTap,
+        contractId: '45001',
+        tradingSymbol: 'NIFTY26D1525900CE',
+        side: 'BUY',
+        quantity: 75,
+        price: 120.0,
+        manualTokenId: tok.tokenId,
+        nowMs: t0 + 4000,
+      );
+      expect(ok.allowed, isTrue);
+
+      // Replay of same single-use token -> rejected!
+      final replay = guard.evaluateOrderPermission(
+        origin: OrderTriggerOrigin.userManualTap,
+        contractId: '45001',
+        tradingSymbol: 'NIFTY26D1525900CE',
+        side: 'BUY',
+        quantity: 75,
+        price: 120.0,
+        manualTokenId: tok.tokenId,
+        nowMs: t0 + 5000,
+      );
+      expect(replay.allowed, isFalse);
     });
   });
 }

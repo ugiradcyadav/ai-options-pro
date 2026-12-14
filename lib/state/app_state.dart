@@ -1,3 +1,4 @@
+import '../engine/manual_live_execution_guard.dart';
 import 'package:ai_options_pro/core/app_error_logger.dart';
 import 'dart:async';
 import 'dart:math' as math;
@@ -166,6 +167,7 @@ class AppState extends ChangeNotifier {
     unawaited(PatternScorecardEngine.instance.refreshCachedSummary());
     await AutoQuantLifecycleEngine.instance.onAppStartup();
     await UnusualOptionFlowEngine.instance.hydrateFromDbOnStartup();
+    await ManualLiveExecutionGuard.instance.hydrateFromDb();
     unawaited(KronosMiniEngine.instance.catchUpSpotGapAndRefresh(selectedIndex));
       if (loadedMl) {
         sadhuMlReport = SadhuMlEngine.instance.lastReport;
