@@ -2,20 +2,22 @@ import 'dart:math' as math;
 import 'package:flutter/material.dart';
 
 class QuantTheme {
-  // Daylight Tactical Pro Palette (Glare-free ceramic surfaces + deep navy command bars)
-  static const Color bgMain = Color(0xFFF4F6F9);
-  static const Color bgSecondary = Color(0xFFECEFF4);
+  // Bright institutional palette with vivid controls and high-contrast data surfaces.
+  static const Color bgMain = Color(0xFFF2F5FC);
+  static const Color bgSecondary = Color(0xFFE7ECF8);
   static const Color bgPanel = Color(0xFFFFFFFF);
-  static const Color bgElevated = Color(0xFFF8FAFC);
+  static const Color bgElevated = Color(0xFFF5F7FF);
   static const Color headerNavy = Color(0xFF0F1E36);
-  static const Color headerNavySoft = Color(0xFF1A2F52);
-  static const Color border = Color(0xFFD8E0EA);
-  static const Color accent = Color(0xFF0F1E36);
-  static const Color positive = Color(0xFF0D8A55);
-  static const Color negative = Color(0xFFD9383A);
-  static const Color warning = Color(0xFFD97706);
+  static const Color headerNavySoft = Color(0xFF203D68);
+  static const Color border = Color(0xFFC9D3E5);
+  static const Color accent = Color(0xFF3155D9);
+  static const Color accentViolet = Color(0xFF7044C8);
+  static const Color accentCyan = Color(0xFF087F9C);
+  static const Color positive = Color(0xFF087A50);
+  static const Color negative = Color(0xFFC6283D);
+  static const Color warning = Color(0xFFB85C00);
   static const Color textPrimary = Color(0xFF0F172A);
-  static const Color textSecondary = Color(0xFF475569);
+  static const Color textSecondary = Color(0xFF334155);
 
   static ThemeData buildTheme() {
     return ThemeData(
@@ -26,12 +28,44 @@ class QuantTheme {
       dividerColor: border,
       fontFamily: 'sans-serif',
       colorScheme: const ColorScheme.light(
-        primary: headerNavy,
-        secondary: positive,
+        primary: accent,
+        secondary: accentCyan,
         surface: bgPanel,
         error: negative,
         onPrimary: Colors.white,
         onSurface: textPrimary,
+        tertiary: accentViolet,
+      ),
+      elevatedButtonTheme: ElevatedButtonThemeData(
+        style: ElevatedButton.styleFrom(
+          backgroundColor: accent,
+          foregroundColor: Colors.white,
+          disabledBackgroundColor: border,
+          disabledForegroundColor: textSecondary,
+          textStyle: const TextStyle(fontWeight: FontWeight.w700),
+          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(9)),
+        ),
+      ),
+      outlinedButtonTheme: OutlinedButtonThemeData(
+        style: OutlinedButton.styleFrom(
+          foregroundColor: accent,
+          side: const BorderSide(color: accent, width: 1.2),
+          textStyle: const TextStyle(fontWeight: FontWeight.w700),
+          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(9)),
+        ),
+      ),
+      textButtonTheme: TextButtonThemeData(
+        style: TextButton.styleFrom(
+          foregroundColor: accent,
+          textStyle: const TextStyle(fontWeight: FontWeight.w700),
+        ),
+      ),
+      iconButtonTheme: IconButtonThemeData(
+        style: IconButton.styleFrom(
+          foregroundColor: accent,
+          backgroundColor: accent.withOpacity(0.08),
+          highlightColor: accent.withOpacity(0.16),
+        ),
       ),
       pageTransitionsTheme: const PageTransitionsTheme(
         builders: {
@@ -148,9 +182,9 @@ class QuantPanel extends StatelessWidget {
         border: Border.all(color: borderColor, width: 1.0),
         boxShadow: const [
           BoxShadow(
-            color: Color(0x0A0F1E36),
-            blurRadius: 6,
-            offset: Offset(0, 2),
+            color: Color(0x120F1E36),
+            blurRadius: 10,
+            offset: Offset(0, 3),
           ),
         ],
       ),
@@ -234,8 +268,8 @@ class QuantMetricCell extends StatelessWidget {
       crossAxisAlignment: alignment,
       mainAxisSize: MainAxisSize.min,
       children: [
-        Text(label, style: QuantTheme.label(size: 10)),
-        const SizedBox(height: 3),
+        Text(label, style: QuantTheme.label(size: 11)),
+        const SizedBox(height: 4),
         AnimatedSwitcher(
           duration: const Duration(milliseconds: 220),
           switchInCurve: Curves.easeOutCubic,
@@ -254,7 +288,7 @@ class QuantMetricCell extends StatelessWidget {
             value,
             key: ValueKey(value),
             style: QuantTheme.mono(
-              size: 12,
+              size: 13,
               color: valueColor,
               weight: FontWeight.w700,
             ),
