@@ -11,7 +11,7 @@ class ForeverDatabase {
   static final ForeverDatabase instance = ForeverDatabase._();
   ForeverDatabase._();
 
-  static const int _dbVersion = 11;
+  static const int _dbVersion = 12;
   static const String _dbFileName = 'ai_options_pro_forever.db';
   Database? _db;
 
@@ -39,10 +39,14 @@ class ForeverDatabase {
     await _createStep9MonthlyInstitutionalTables(db);
     await _createStep17PatternScorecardTable(db);
     await _createStep18PreSpikeRadarTable(db);
+    await _createStep19UnusualFlowTable(db);
   }
 
   Future<void> _onUpgrade(
       Database db, int oldVersion, int newVersion) async {
+    if (oldVersion < 12) {
+      await _createStep19UnusualFlowTable(db);
+    }
     if (oldVersion < 11) {
       await _createStep18PreSpikeRadarTable(db);
     }
@@ -932,6 +936,7 @@ class ForeverDatabase {
     'participant_oi_history',
     'pattern_forward_scorecard',
     'pre_spike_radar_log',
+    'unusual_option_flow',
   ];
 
   Future<Map<String, List<DbRow>>> exportAllTablesForVault() async {
@@ -2123,6 +2128,107 @@ class ForeverDatabase {
     } catch (_err, _st) {
       AppErrorLogger.record('forever_db', _err, _st);
       return (barsDeleted: 0, deltasDeleted: 0);
+    }
+  }
+
+  Future<void> _createStep19UnusualFlowTable(Database db) async {
+    await db.execute(
+      'CREATE TABLE IF NOT EXISTS unusual_option_flow ('
+      'flow_key TEXT PRIMARY KEY, '
+      'index_name TEXT NOT NULL, '
+      'expiry TEXT NOT NULL, '
+      'strike INTEGER NOT NULL, '
+      'option_type TEXT NOT NULL, '
+      'contract_id TEXT NOT NULL, '
+      'timestamp_ms INTEGER NOT NULL, '
+      'ltp REAL NOT NULL, '
+      'bid REAL, '
+      'ask REAL, '
+      'vol_delta INTEGER NOT NULL, '
+      'lots_traded REAL NOT NULL, '
+      'premium_value_inr REAL NOT NULL, '
+      'vol_burst_ratio REAL NOT NULL, '
+      'oi_delta INTEGER NOT NULL, '
+      'aggressor_side TEXT NOT NULL, '
+      'position_intent TEXT NOT NULL, '
+      'directional_bias TEXT NOT NULL, '
+      'is_sweep_burst INTEGER DEFAULT 0, '
+      'spot_price REAL DEFAULT 0, '
+      'iv_pct REAL DEFAULT 0, '
+      'delta_val REAL DEFAULT 0'
+      ')',
+    );
+    await db.execute(
+      'CREATE INDEX IF NOT EXISTS idx_uof_lookup ON unusual_option_flow(index_name, timestamp_ms DESC)',
+    );
+    await db.execute(
+      'CREATE INDEX IF NOT EXISTS idx_uof_filter ON unusual_option_flow(index_name, directional_bias, is_sweep_burst, timestamp_ms DESC)',
+    );
+  }
+
+  Future<int> insertUnusualFlowIfMissing(List<DbRow> rows) async {
+    if (rows.isEmpty) return 0;
+    try {
+      final db = await database;
+      int inserted = 0;
+      await db.transaction((txn) async {
+        for (final r in rows) {
+          final id = await txn.insert(
+            'unusual_option_flow',
+            r,
+            conflictAlgorithm: ConflictAlgorithm.ignore,
+          );
+          if (id > 0) inserted++;
+        }
+      });
+      return inserted;
+    } catch (_err, _st) {
+      AppErrorLogger.record('forever_db', _err, _st);
+      return 0;
+    }
+  }
+
+  Future<List<DbRow>> loadUnusualFlowHistory({
+    String? indexName,
+    String? biasFilter,
+    String? intentFilter,
+    bool sweepsOnly = false,
+    double minPremiumInr = 0.0,
+    int limit = 200,
+  }) async {
+    try {
+      final db = await database;
+      final parts = <String>[];
+      final args = <Object>[];
+      if (indexName != null && indexName.isNotEmpty) {
+        parts.add('index_name = ?');
+        args.add(indexName);
+      }
+      if (biasFilter != null && biasFilter.isNotEmpty) {
+        parts.add('directional_bias = ?');
+        args.add(biasFilter);
+      }
+      if (intentFilter != null && intentFilter.isNotEmpty) {
+        parts.add('position_intent = ?');
+        args.add(intentFilter);
+      }
+      if (sweepsOnly) {
+        parts.add('is_sweep_burst = 1');
+      }
+      if (minPremiumInr > 0) {
+        parts.add('premium_value_inr >= ?');
+        args.add(minPremiumInr);
+      }
+      return await db.query(
+        'unusual_option_flow',
+        where: parts.isEmpty ? null : parts.join(' AND '),
+        whereArgs: args.isEmpty ? null : args,
+        orderBy: 'timestamp_ms DESC',
+        limit: limit,
+      );
+    } catch (_err, _st) {
+      AppErrorLogger.record('forever_db', _err, _st);
+      return const [];
     }
   }
 }

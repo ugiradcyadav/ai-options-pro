@@ -23,6 +23,7 @@ import '../engine/microstructure_vol_engine.dart';
 import '../engine/auto_quant_lifecycle_engine.dart';
 import '../engine/option_candle_geometry_engine.dart';
 import '../engine/pattern_scorecard_engine.dart';
+import '../engine/unusual_option_flow_engine.dart';
 import '../engine/quant_edge_analytics_engine.dart';
 import '../engine/minor_intel_engine.dart';
 import '../engine/mtf_strategy_engine.dart';
@@ -164,6 +165,7 @@ class AppState extends ChangeNotifier {
     await KronosMiniEngine.instance.hydrateFromDbOnStartup();
     unawaited(PatternScorecardEngine.instance.refreshCachedSummary());
     await AutoQuantLifecycleEngine.instance.onAppStartup();
+    await UnusualOptionFlowEngine.instance.hydrateFromDbOnStartup();
     unawaited(KronosMiniEngine.instance.catchUpSpotGapAndRefresh(selectedIndex));
       if (loadedMl) {
         sadhuMlReport = SadhuMlEngine.instance.lastReport;
@@ -400,6 +402,15 @@ class AppState extends ChangeNotifier {
       expiryIso: MarketDataEngine.instance.selectedExpiry[selectedIndex] ?? '',
       trainSadhuMlCallback: trainSadhuMlFromRealBars,
     ));
+    // Step 19: India OPRA-Style Live Unusual Option Flow Tape (@ASK/@BID + ₹ Burst + Live OI + Sweeps)
+    UnusualOptionFlowEngine.instance.processChainSnapshot(
+      index: selectedIndex,
+      spot: spot,
+      expiryIso: MarketDataEngine.instance.selectedExpiry[selectedIndex] ?? '',
+      chainRows: rows,
+      bidGetter: (r, isCall) => isCall ? r.ceBid : r.peBid,
+      askGetter: (r, isCall) => isCall ? r.ceAsk : r.peAsk,
+    );
 
 
     // Detect unusual last closed spot candle (Absorption / Exhaustion / Liquidity Sweep)

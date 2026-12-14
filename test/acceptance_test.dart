@@ -28,6 +28,7 @@ import 'dart:math' as math;
 import 'package:ai_options_pro/engine/mtf_sr_zones_engine.dart';
 import 'package:ai_options_pro/engine/microstructure_vol_engine.dart';
 import 'package:ai_options_pro/engine/auto_quant_lifecycle_engine.dart';
+import 'package:ai_options_pro/engine/unusual_option_flow_engine.dart';
 import 'package:ai_options_pro/engine/option_candle_geometry_engine.dart';
 import 'package:ai_options_pro/engine/pattern_scorecard_engine.dart';
 import 'package:ai_options_pro/engine/quant_edge_analytics_engine.dart';
@@ -2890,6 +2891,136 @@ void main() {
       expect(simple.targetLine, contains('25694.0'));
       expect(simple.targetLine, contains('+12.6'));
       expect(simple.biasLine, contains('BULLISH'));
+    });
+  });
+
+  group('Step 19: India OPRA-Style Unusual Option Flow Tape (@ASK/@BID, ₹ Burst, Live OI Intent & Sweeps)', () {
+    test('Classifies @ASK/@BID aggressor & India-exclusive Live OI Intent + Directional Bias matrix', () {
+      expect(
+        UnusualOptionFlowEngine.classifyAggressorSide(
+          ltp: 120.0,
+          prevLtp: 119.5,
+          bid: 119.4,
+          ask: 120.0,
+        ),
+        equals('AT_ASK'),
+      );
+      expect(
+        UnusualOptionFlowEngine.classifyAggressorSide(
+          ltp: 119.4,
+          prevLtp: 119.8,
+          bid: 119.4,
+          ask: 120.0,
+        ),
+        equals('AT_BID'),
+      );
+
+      // Call bought @ ASK with +OI => NEW_LONG (BULLISH)
+      final ceNewLong = UnusualOptionFlowEngine.classifyIntentAndBias(
+        aggressorSide: 'AT_ASK',
+        oiDelta: 1500,
+        isCall: true,
+      );
+      expect(ceNewLong.intent, equals('NEW_LONG'));
+      expect(ceNewLong.directionalBias, equals('BULLISH'));
+
+      // Put written @ BID with +OI => NEW_SHORT (BULLISH!)
+      final peWrite = UnusualOptionFlowEngine.classifyIntentAndBias(
+        aggressorSide: 'AT_BID',
+        oiDelta: 2000,
+        isCall: false,
+      );
+      expect(peWrite.intent, equals('NEW_SHORT'));
+      expect(peWrite.directionalBias, equals('BULLISH'));
+
+      // Call bought @ ASK with -OI => SHORT_COVER (BULLISH)
+      final ceCover = UnusualOptionFlowEngine.classifyIntentAndBias(
+        aggressorSide: 'AT_ASK',
+        oiDelta: -1200,
+        isCall: true,
+      );
+      expect(ceCover.intent, equals('SHORT_COVER'));
+      expect(ceCover.directionalBias, equals('BULLISH'));
+    });
+
+    test('Detects ₹10L+ whale bursts, ignores initial warmup tick, flags 30s repeat SWEEP & updates Net Flow Meter', () {
+      final eng = UnusualOptionFlowEngine.instance;
+      final t0 = DateTime.utc(2026, 12, 14, 4, 15).millisecondsSinceEpoch;
+
+      StrikeRowSnapshot makeRow(int vol, int oi, double ltp, double obi) => StrikeRowSnapshot(
+            strike: 25900,
+            offset: 0,
+            ceSecurityId: 'UOF_TEST_CE_25900',
+            peSecurityId: 'UOF_TEST_PE_25900',
+            ceTradingSymbol: 'NIFTY25900CE',
+            peTradingSymbol: 'NIFTY25900PE',
+            lotSize: 75,
+            ceLtp: ltp,
+            peLtp: 110.0,
+            ceOi: oi,
+            peOi: 50000,
+            ceVolume: vol,
+            peVolume: 10000,
+            ceImbalance: obi,
+            peImbalance: 0.0,
+            ceDelta: 0.52,
+            peDelta: -0.48,
+            ceGamma: 0.001,
+            peGamma: 0.001,
+            ceTheta: -14.0,
+            peTheta: -14.0,
+            ceVega: 7.0,
+            peVega: 7.0,
+            source: 'TEST',
+            exchangeTimestampMs: t0,
+            receivedAtMs: t0,
+          );
+
+      // Tick 0: Warmup cumulative volume -> 0 prints emitted
+      final w0 = eng.processChainSnapshot(
+        index: UnderlyingIndex.nifty50,
+        spot: 25920.0,
+        expiryIso: '2026-12-15',
+        chainRows: [makeRow(50000, 100000, 120.0, 0.1)],
+        nowMs: t0,
+        persistToDb: false,
+      );
+      expect(w0, isEmpty);
+
+      // Tick 1 (+6s): Big ₹18L burst (+15,000 qty @ ₹122.0) @ ASK + +3000 OI => NEW_LONG BULLISH!
+      final w1 = eng.processChainSnapshot(
+        index: UnderlyingIndex.nifty50,
+        spot: 25925.0,
+        expiryIso: '2026-12-15',
+        chainRows: [makeRow(65000, 103000, 122.0, 0.35)],
+        nowMs: t0 + 6000,
+        persistToDb: false,
+      );
+      expect(w1.length, equals(1));
+      expect(w1.first.aggressorSide, equals('AT_ASK'));
+      expect(w1.first.positionIntent, equals('NEW_LONG'));
+      expect(w1.first.directionalBias, equals('BULLISH'));
+      expect(w1.first.isSweepBurst, isFalse);
+      expect(w1.first.premiumValueInr, closeTo(1830000.0, 100.0));
+
+      // Tick 2 (+14s): Repeat ₹31L MEGA burst (+25,000 qty @ ₹125.0) within 30s => SWEEP + MEGA!
+      final w2 = eng.processChainSnapshot(
+        index: UnderlyingIndex.nifty50,
+        spot: 25935.0,
+        expiryIso: '2026-12-15',
+        chainRows: [makeRow(90000, 107000, 125.0, 0.42)],
+        nowMs: t0 + 14000,
+        persistToDb: false,
+      );
+      expect(w2.length, equals(1));
+      expect(w2.first.isSweepBurst, isTrue);
+      expect(w2.first.isMegaWhale, isTrue);
+
+      final summary = UnusualOptionFlowEngine.summarizePrints([...w1, ...w2]);
+      expect(summary.sweepCount, equals(1));
+      expect(summary.megaWhaleCount, equals(1));
+      expect(summary.biasLabel, equals('BULLISH FLOW'));
+      expect(UnusualOptionFlowEngine.formatInrCompact(2450000.0), equals('₹24.5L'));
     });
   });
 }

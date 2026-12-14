@@ -10,6 +10,7 @@ import 'kronos_history_sheet.dart';
 import 'pattern_scorecard_sheet.dart';
 import 'pre_spike_history_sheet.dart';
 import 'quick_trade_popup.dart';
+import 'unusual_flow_tape_sheet.dart';
 
 class PreSpikeInstitutionalCard extends StatelessWidget {
   final UnderlyingIndex index;
@@ -170,6 +171,13 @@ class PreSpikeInstitutionalCard extends StatelessWidget {
                           Row(
                             mainAxisSize: MainAxisSize.min,
                             children: [
+                              _miniBtn(
+                                'FLOW',
+                                const Color(0xFF7C3AED),
+                                () => UnusualFlowTapeSheet.show(context,
+                                    index: index),
+                              ),
+                              const SizedBox(width: 4),
                               _miniBtn(
                                 'SCORE',
                                 QuantTheme.positive,
