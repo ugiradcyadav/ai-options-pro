@@ -658,7 +658,34 @@ class _QuickTradeSheetState extends State<_QuickTradeSheet> {
                 final tpLineVal = _enableTp
                     ? double.tryParse(_tpCtrl.text.trim())
                     : null;
+                LiveChartFeedSnapshot buildLiveOptFeed() {
+                  final liveRows =
+                      MarketDataEngine.instance.optionChainRows[widget.index] ?? const [];
+                  double freshLtp = ltp;
+                  for (final lr in liveRows) {
+                    if (lr.strike == widget.row.strike) {
+                      final p = widget.isCall ? lr.ceLtp : lr.peLtp;
+                      if (p > 0) freshLtp = p;
+                      break;
+                    }
+                  }
+                  final freshSess = OptionVwapEmaEngine.instance.getSessionBars(
+                    _token,
+                    liveLtp: freshLtp,
+                  );
+                  final freshMerged = MtfSrZonesEngine.mergeHistoryAndLiveBars(
+                    _dbFallbackOptBars,
+                    freshSess,
+                  );
+                  return (
+                    bars1m: freshMerged,
+                    liveLtp: freshLtp,
+                    liveExchangeAtp: null,
+                    kronosTargetLine: null,
+                  );
+                }
                 return OptionPremiumChart(
+                  liveFeedBuilder: buildLiveOptFeed,
                   symbolTitle: '${widget.index.dhanSymbol} ${r.strike} ${widget.isCall ? "CE" : "PE"}',
                   bars1m: chartBars,
                   liveLtp: ltp,

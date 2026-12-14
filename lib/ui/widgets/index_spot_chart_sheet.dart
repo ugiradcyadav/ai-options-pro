@@ -2,11 +2,14 @@ import 'dart:async';
 import 'dart:math' as math;
 import 'package:flutter/material.dart';
 import '../../core/models.dart';
+import '../../data/angel_smartapi_engine.dart';
+import '../../data/expiry_historical_backfill_engine.dart';
 import '../../data/forever_db.dart';
 import '../../data/market_data_engine.dart';
 import '../../engine/auto_quant_lifecycle_engine.dart';
 import '../../engine/kronos_mini_engine.dart';
 import '../../engine/option_vwap_ema_engine.dart';
+import '../../engine/spot_candle_sanitizer.dart';
 import '../theme/quant_theme.dart';
 import 'option_premium_chart.dart';
 
@@ -60,6 +63,7 @@ class IndexSpotChartMath {
           .subtract(Duration(days: ist.weekday - 1));
       return mon.millisecondsSinceEpoch;
     }
+
     final curWeek = weekKeyOf(spotBars.last.minuteBucketMs);
     int? prevWeek;
     for (int i = spotBars.length - 1; i >= 0; i--) {
@@ -111,16 +115,27 @@ class _IndexSpotChartBody extends StatefulWidget {
 class _IndexSpotChartBodyState extends State<_IndexSpotChartBody> {
   late UnderlyingIndex _index;
   List<SessionOptionBar> _spotBars = const [];
+  LiveFormingCandleState? _formingState;
   bool _syncing = false;
+  bool _repairedFlag = false;
+  int _tickCounter = 0;
   Timer? _liveRefreshTimer;
 
   @override
   void initState() {
     super.initState();
     _index = widget.initialIndex;
-    _loadAndCatchUp(forceGapFetch: false);
-    _liveRefreshTimer = Timer.periodic(const Duration(seconds: 2), (_) {
-      if (mounted) setState(() {});
+    _loadAndCatchUp(forceRepair: false);
+    // 500ms real-time tick refresh for smooth live price & forming candle updates
+    _liveRefreshTimer = Timer.periodic(const Duration(milliseconds: 500), (_) {
+      if (!mounted) return;
+      _tickCounter++;
+      // Every 15 seconds (30 ticks), silently refresh DB bars to pick up newly closed exchange candles
+      if (_tickCounter % 30 == 0 && !_syncing) {
+        unawaited(_loadFromDb());
+      } else {
+        setState(() {});
+      }
     });
   }
 
@@ -130,7 +145,7 @@ class _IndexSpotChartBodyState extends State<_IndexSpotChartBody> {
     super.dispose();
   }
 
-  Future<void> _loadFromDb() async {
+  Future<bool> _loadFromDb() async {
     final raw = await ForeverDatabase.instance.getRecentBars(
       indexName: _index.label,
       optionType: 'SPOT',
@@ -148,47 +163,121 @@ class _IndexSpotChartBodyState extends State<_IndexSpotChartBody> {
               barVolume: math.max(1, b.intervalVolume),
             ))
         .toList();
+
+    final sanitized = SpotCandleSanitizer.sanitizeAndDeduplicateSpotBars(conv);
     if (mounted) {
-      setState(() => _spotBars = conv);
+      setState(() {
+        _spotBars = sanitized.cleanBars;
+      });
+    }
+    return sanitized.corruptionDetected;
+  }
+
+  /// Replaces today's/recent SPOT bars in SQLite directly from Angel One exchange `getCandleData`
+  /// so mixed-tick corrupted live bars (flat ceiling/floor spikes) are permanently healed.
+  Future<int> _repairSpotFromExchange(UnderlyingIndex idx) async {
+    if (!AngelSmartApiEngine.instance.hasValidJwt) return 0;
+    try {
+      final win = ExpiryHistoricalBackfillEngine.buildIstDateWindow(
+        tradingDaysBack: 2,
+      );
+      final rawSpot =
+          await AngelSmartApiEngine.instance.fetchHistoricalCandlesRange1m(
+        exchange: idx.spotExchange,
+        symbolToken: ExpiryHistoricalBackfillEngine.spotTokenForIndex(idx),
+        fromDateIst: win.fromIst,
+        toDateIst: win.toIst,
+      );
+      final parsed = ExpiryHistoricalBackfillEngine.parseAngelCandleRows(rawSpot);
+      if (parsed.isEmpty) return 0;
+      final activeExp = MarketDataEngine.instance.selectedExpiry[idx] ?? '';
+      final spotId = 'SPOT_${idx.dhanSymbol}';
+      final toUpsert = parsed.map((s) {
+        final bMs = (s.timestampMs ~/ 60000) * 60000;
+        return OneMinEnrichedBar(
+          timestampMs: bMs,
+          contractId: spotId,
+          indexName: idx.label,
+          expiry: activeExp,
+          strike: 0,
+          optionType: 'SPOT',
+          strikeOffset: 0,
+          underlyingSpot: s.close,
+          open: s.open,
+          high: s.high,
+          low: s.low,
+          close: s.close,
+          intervalVolume: s.volume,
+          absoluteOi: 0,
+          delta: 1.0,
+          gamma: 0.0,
+          theta: 0.0,
+          vega: 0.0,
+        );
+      }).toList();
+      final count = await ForeverDatabase.instance.upsertExchangeSpotBars(toUpsert);
+      if (count > 0 && mounted) {
+        setState(() {
+          _formingState = null;
+          _repairedFlag = true;
+        });
+      }
+      return count;
+    } catch (_err, _st) {
+      return 0;
     }
   }
 
-  Future<void> _loadAndCatchUp({required bool forceGapFetch}) async {
-    await _loadFromDb();
+  Future<void> _loadAndCatchUp({required bool forceRepair}) async {
+    final corrupted = await _loadFromDb();
     if (!mounted) return;
     setState(() => _syncing = true);
-    await KronosMiniEngine.instance
-        .catchUpSpotGapAndRefresh(_index, force: forceGapFetch);
+    if (forceRepair || corrupted) {
+      await _repairSpotFromExchange(_index);
+    } else {
+      await KronosMiniEngine.instance
+          .catchUpSpotGapAndRefresh(_index, force: false);
+    }
     await _loadFromDb();
     if (mounted) setState(() => _syncing = false);
   }
 
-  @override
-  Widget build(BuildContext context) {
+  LiveChartFeedSnapshot _buildLiveFeed() {
+    final nowMs = DateTime.now().millisecondsSinceEpoch;
     final liveSpot = MarketDataEngine.instance.spotPrices[_index] ??
         (_spotBars.isNotEmpty ? _spotBars.last.close : 0.0);
 
-    // Update live forming candle with latest live spot tick
-    final liveBars = _spotBars.map((b) => SessionOptionBar(
-          minuteBucketMs: b.minuteBucketMs,
-          open: b.open,
-          high: b.high,
-          low: b.low,
-          close: b.close,
-          barVolume: b.barVolume,
-        )).toList();
-    if (liveBars.isNotEmpty && liveSpot > 0) {
-      final last = liveBars.last;
-      if (liveSpot > last.high) last.high = liveSpot;
-      if (liveSpot < last.low) last.low = liveSpot;
-      last.close = liveSpot;
-    }
+    final merged = SpotCandleSanitizer.mergeLiveFormingTick(
+      baseBars: _spotBars,
+      livePrice: liveSpot,
+      nowMs: nowMs,
+      currentState: _formingState,
+    );
+    _formingState = merged.nextState;
+
+    final k1m = KronosMiniEngine.instance.latestFor(_index, timeframe: '1m');
+    final k5m = KronosMiniEngine.instance.latestFor(_index, timeframe: '5m');
+    final kronosTarget =
+        k5m?.nativeForecast?.predClose ?? k1m?.nativeForecast?.predClose;
+
+    return (
+      bars1m: merged.bars,
+      liveLtp: merged.nextState?.close ?? liveSpot,
+      liveExchangeAtp: null,
+      kronosTargetLine: kronosTarget,
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final feed = _buildLiveFeed();
+    final liveBars = feed.bars1m;
+    final liveSpot = feed.liveLtp;
 
     final pd = IndexSpotChartMath.computePreviousDayHighLow(liveBars);
     final pw = IndexSpotChartMath.computePreviousWeekHighLow(liveBars);
     final k1m = KronosMiniEngine.instance.latestFor(_index, timeframe: '1m');
     final k5m = KronosMiniEngine.instance.latestFor(_index, timeframe: '5m');
-    final kronosTarget = k5m?.nativeForecast?.predClose ?? k1m?.nativeForecast?.predClose;
 
     return SafeArea(
       child: Padding(
@@ -206,19 +295,19 @@ class _IndexSpotChartBodyState extends State<_IndexSpotChartBody> {
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
                         Text(
-                          '${_index.label} Spot Chart • ${liveSpot > 0 ? liveSpot.toStringAsFixed(2) : "SYNCING"}',
+                          '${_index.label} Spot • ${liveSpot > 0 ? liveSpot.toStringAsFixed(2) : "SYNCING"}',
                           style: QuantTheme.heading(size: 14.5),
                         ),
                         Text(
-                          '${liveBars.length} stored 1m bars • Williams Fractals 25L${pd.pdh != null ? " • PDH ${pd.pdh!.toStringAsFixed(0)} / PDL ${pd.pdl!.toStringAsFixed(0)}" : ""}',
+                          '${liveBars.length} clean 1m bars • LIVE 500ms${_repairedFlag ? " • EXCH REPAIRED" : ""}${pd.pdh != null ? " • PDH ${pd.pdh!.toStringAsFixed(0)} / PDL ${pd.pdl!.toStringAsFixed(0)}" : ""}',
                           style: QuantTheme.mono(
-                              size: 8.6, color: QuantTheme.textSecondary),
+                              size: 8.5, color: QuantTheme.textSecondary),
                         ),
                       ],
                     ),
                   ),
                   IconButton(
-                    tooltip: 'Catch-up missing 1m spot candles',
+                    tooltip: 'Repair & sync exchange 1m spot candles',
                     icon: _syncing
                         ? const SizedBox(
                             width: 16,
@@ -228,7 +317,7 @@ class _IndexSpotChartBodyState extends State<_IndexSpotChartBody> {
                         : const Icon(Icons.sync_rounded, size: 19),
                     onPressed: _syncing
                         ? null
-                        : () => _loadAndCatchUp(forceGapFetch: true),
+                        : () => _loadAndCatchUp(forceRepair: true),
                   ),
                   IconButton(
                     icon: const Icon(Icons.close, size: 20),
@@ -253,8 +342,12 @@ class _IndexSpotChartBodyState extends State<_IndexSpotChartBody> {
                         selected: sel,
                         selectedColor: QuantTheme.headerNavy,
                         onSelected: (_) {
-                          setState(() => _index = u);
-                          _loadAndCatchUp(forceGapFetch: false);
+                          setState(() {
+                            _index = u;
+                            _formingState = null;
+                            _repairedFlag = false;
+                          });
+                          _loadAndCatchUp(forceRepair: false);
                         },
                       ),
                     ),
@@ -281,10 +374,11 @@ class _IndexSpotChartBodyState extends State<_IndexSpotChartBody> {
                 pdlLine: pd.pdl,
                 pwhLine: pw.pwh,
                 pwlLine: pw.pwl,
-                kronosTargetLine: kronosTarget,
+                kronosTargetLine: feed.kronosTargetLine,
                 availableTimeframes: const [1, 3, 5, 15],
                 isIndexSpot: true,
                 chartHeight: 295,
+                liveFeedBuilder: _buildLiveFeed,
               ),
             ],
           ),
@@ -316,7 +410,7 @@ class _IndexSpotChartBodyState extends State<_IndexSpotChartBody> {
                   final f = AutoQuantLifecycleEngine.formatSimpleKronosView(v);
                   return '$label: ${f.closeLine.replaceAll("Last Close: ", "")} → ${f.targetLine.replaceAll("Next Est: ", "")}';
                 })(),
-          style: QuantTheme.mono(size: 8.6, color: col, weight: FontWeight.w800),
+          style: QuantTheme.mono(size: 8.5, color: col, weight: FontWeight.w800),
         ),
       ),
     );

@@ -2231,4 +2231,30 @@ class ForeverDatabase {
       return const [];
     }
   }
+
+  /// Safely overwrites corrupted live/V=0 SPOT bars with genuine exchange 1-minute SPOT candles
+  /// from Angel One `getCandleData` (removes duplicate/corrupted SPOT rows per minute, then inserts cleanly).
+  Future<int> upsertExchangeSpotBars(List<OneMinEnrichedBar> bars) async {
+    final cleanSpot = bars
+        .where((b) => b.optionType.toUpperCase() == 'SPOT' && b.close > 0)
+        .toList();
+    if (cleanSpot.isEmpty) return 0;
+    try {
+      final db = await database;
+      await db.transaction((txn) async {
+        for (final b in cleanSpot) {
+          final bMs = (b.timestampMs ~/ 60000) * 60000;
+          await txn.delete(
+            'one_min_bars',
+            where: "index_name = ? AND option_type = 'SPOT' AND timestamp_ms >= ? AND timestamp_ms < ?",
+            whereArgs: [b.indexName, bMs, bMs + 60000],
+          );
+        }
+      });
+      return await insertHistoricalBarsIfMissing(cleanSpot);
+    } catch (_err, _st) {
+      AppErrorLogger.record('forever_db', _err, _st);
+      return 0;
+    }
+  }
 }

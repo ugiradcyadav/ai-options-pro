@@ -603,7 +603,7 @@ class ExpiryHistoricalBackfillEngine {
             ));
           }
           if (spotBars.isNotEmpty) {
-            spotSaved += await ForeverDatabase.instance.insertHistoricalBarsIfMissing(spotBars);
+            spotSaved += await ForeverDatabase.instance.upsertExchangeSpotBars(spotBars);
           }
         }
         final prevFloor = headFloors[spotContractId];

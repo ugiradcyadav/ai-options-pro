@@ -28,6 +28,7 @@ import 'dart:math' as math;
 import 'package:ai_options_pro/engine/mtf_sr_zones_engine.dart';
 import 'package:ai_options_pro/engine/microstructure_vol_engine.dart';
 import 'package:ai_options_pro/engine/auto_quant_lifecycle_engine.dart';
+import 'package:ai_options_pro/engine/spot_candle_sanitizer.dart';
 import 'package:ai_options_pro/engine/unusual_option_flow_engine.dart';
 import 'package:ai_options_pro/engine/option_candle_geometry_engine.dart';
 import 'package:ai_options_pro/engine/pattern_scorecard_engine.dart';
@@ -3021,6 +3022,73 @@ void main() {
       expect(summary.megaWhaleCount, equals(1));
       expect(summary.biasLabel, equals('BULLISH FLOW'));
       expect(UnusualOptionFlowEngine.formatInrCompact(2450000.0), equals('₹24.5L'));
+    });
+  });
+
+  group('Step 20: Spot Mixed-Tick Corruption Sanitizer & Real-Time Live Forming Candle Tracker', () {
+    test('Detects and repairs flat-ceiling (26003.3) & flat-floor (25879.5) corrupted NIFTY 1m spot candles', () {
+      final baseMs = DateTime.utc(2026, 12, 14, 3, 59).millisecondsSinceEpoch; // 09:29 IST
+      final corrupted = <SessionOptionBar>[];
+      // Build 30 bars mimicking the exact screenshot bug: real spot ~25940, mixed with stale 26003.3 ceiling!
+      for (int i = 0; i < 30; i++) {
+        final realPx = 25940.0 + (i % 5) * 2.0;
+        final isStaleOpen = i.isEven;
+        corrupted.add(SessionOptionBar(
+          minuteBucketMs: baseMs + i * 60000,
+          open: isStaleOpen ? 26003.3 : realPx,
+          high: 26003.3, // stuck flat ceiling!
+          low: realPx - 3.0,
+          close: isStaleOpen ? realPx : 26003.3,
+          barVolume: 1,
+        ));
+      }
+
+      final res = SpotCandleSanitizer.sanitizeAndDeduplicateSpotBars(corrupted);
+      expect(res.corruptionDetected, isTrue);
+      expect(res.corruptedBarCount, greaterThanOrEqualTo(20));
+      expect(res.cleanBars.length, equals(30));
+      // Every repaired bar should now have a clean realistic 1m range (< 25 pts instead of 65+ pts!)
+      for (final b in res.cleanBars) {
+        expect(b.high - b.low, lessThan(25.0));
+      }
+    });
+
+    test('Live forming candle tracker persists intrabar H/L, rolls over at new minute & rejects single-tick stale spike', () {
+      final t0 = DateTime.utc(2026, 12, 14, 4, 45).millisecondsSinceEpoch; // 10:15:00 IST
+      final base = [
+        SessionOptionBar(minuteBucketMs: t0, open: 25940, high: 25944, low: 25938, close: 25942, barVolume: 100),
+      ];
+
+      // Tick 1 at 10:16:05 -> rolls over to brand new 10:16 forming candle!
+      final r1 = SpotCandleSanitizer.mergeLiveFormingTick(
+        baseBars: base,
+        livePrice: 25946.0,
+        nowMs: t0 + 65000,
+      );
+      expect(r1.bars.length, equals(2));
+      expect(r1.bars.last.open, closeTo(25942.0, 0.01));
+      expect(r1.bars.last.high, closeTo(25946.0, 0.01));
+      expect(r1.bars.last.close, closeTo(25946.0, 0.01));
+
+      // Tick 2 at 10:16:15 -> retraces to 25943.5, High 25946.0 MUST persist!
+      final r2 = SpotCandleSanitizer.mergeLiveFormingTick(
+        baseBars: base,
+        livePrice: 25943.5,
+        nowMs: t0 + 75000,
+        currentState: r1.nextState,
+      );
+      expect(r2.bars.last.high, closeTo(25946.0, 0.01));
+      expect(r2.bars.last.close, closeTo(25943.5, 0.01));
+
+      // Tick 3 at 10:16:20 -> sudden stale spike down to 25800 (-0.55% in 1 tick) => REJECTED!
+      final r3 = SpotCandleSanitizer.mergeLiveFormingTick(
+        baseBars: base,
+        livePrice: 25800.0,
+        nowMs: t0 + 80000,
+        currentState: r2.nextState,
+      );
+      expect(r3.rejectedGlitch, isTrue);
+      expect(r3.bars.last.low, greaterThan(25930.0));
     });
   });
 }

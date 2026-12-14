@@ -1240,7 +1240,7 @@ class KronosMiniEngine {
               );
             }).toList();
             newlyInserted += await ForeverDatabase.instance
-                .insertHistoricalBarsIfMissing(toSave);
+                .upsertExchangeSpotBars(toSave);
           }
         }
         if (newlyInserted > 0) {

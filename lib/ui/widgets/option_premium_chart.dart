@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:math' as math;
 import 'package:flutter/material.dart';
 import '../../core/models.dart';
@@ -7,6 +8,13 @@ import '../../engine/pre_spike_institutional_engine.dart';
 import '../../engine/trendline_engine.dart';
 import '../../engine/williams_fractal_engine.dart';
 import '../theme/quant_theme.dart';
+
+typedef LiveChartFeedSnapshot = ({
+  List<SessionOptionBar> bars1m,
+  double liveLtp,
+  double? liveExchangeAtp,
+  double? kronosTargetLine,
+});
 
 class HorizontalSrLevels {
   final List<double> supports;
@@ -148,6 +156,7 @@ class OptionPremiumChart extends StatefulWidget {
   final bool isIndexSpot;
   final double chartHeight;
   final bool isFullscreen;
+  final LiveChartFeedSnapshot Function()? liveFeedBuilder;
 
   const OptionPremiumChart({
     super.key,
@@ -167,6 +176,7 @@ class OptionPremiumChart extends StatefulWidget {
     this.isIndexSpot = false,
     this.chartHeight = 220,
     this.isFullscreen = false,
+    this.liveFeedBuilder,
   });
 
   @override
@@ -187,6 +197,51 @@ class _OptionPremiumChartState extends State<OptionPremiumChart> {
 
   double _scaleBaseCount = 48;
   double _dragAccumPx = 0.0;
+  Timer? _liveTimer;
+  double _lastTickLtp = 0.0;
+  int _lastTickBarCount = 0;
+  int _lastTickBucketMs = 0;
+
+  @override
+  void initState() {
+    super.initState();
+    _startLiveTickerIfNeeded();
+  }
+
+  @override
+  void didUpdateWidget(covariant OptionPremiumChart oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.liveFeedBuilder == null && widget.liveFeedBuilder != null) {
+      _startLiveTickerIfNeeded();
+    } else if (oldWidget.liveFeedBuilder != null && widget.liveFeedBuilder == null) {
+      _liveTimer?.cancel();
+      _liveTimer = null;
+    }
+  }
+
+  void _startLiveTickerIfNeeded() {
+    if (widget.liveFeedBuilder == null) return;
+    _liveTimer?.cancel();
+    _liveTimer = Timer.periodic(const Duration(milliseconds: 500), (_) {
+      if (!mounted || widget.liveFeedBuilder == null) return;
+      final snap = widget.liveFeedBuilder!();
+      final lastBucket = snap.bars1m.isNotEmpty ? snap.bars1m.last.minuteBucketMs : 0;
+      if ((snap.liveLtp - _lastTickLtp).abs() > 1e-4 ||
+          snap.bars1m.length != _lastTickBarCount ||
+          lastBucket != _lastTickBucketMs) {
+        _lastTickLtp = snap.liveLtp;
+        _lastTickBarCount = snap.bars1m.length;
+        _lastTickBucketMs = lastBucket;
+        setState(() {});
+      }
+    });
+  }
+
+  @override
+  void dispose() {
+    _liveTimer?.cancel();
+    super.dispose();
+  }
 
   void _cycleWilliamsFractal() {
     setState(() {
@@ -221,6 +276,7 @@ class _OptionPremiumChartState extends State<OptionPremiumChart> {
           topFootprint: widget.topFootprint,
           availableTimeframes: widget.availableTimeframes,
           isIndexSpot: widget.isIndexSpot,
+          liveFeedBuilder: widget.liveFeedBuilder,
         ),
       ),
     );
@@ -228,8 +284,18 @@ class _OptionPremiumChartState extends State<OptionPremiumChart> {
 
   @override
   Widget build(BuildContext context) {
+    final liveSnap = widget.liveFeedBuilder?.call();
+    final effBars1m = liveSnap != null && liveSnap.bars1m.isNotEmpty
+        ? liveSnap.bars1m
+        : widget.bars1m;
+    final effLiveLtp = (liveSnap != null && liveSnap.liveLtp > 0)
+        ? liveSnap.liveLtp
+        : widget.liveLtp;
+    final effAtp = liveSnap?.liveExchangeAtp ?? widget.liveExchangeAtp;
+    final effKronosTarget = liveSnap?.kronosTargetLine ?? widget.kronosTargetLine;
+
     final aggBars = OptionVwapEmaEngine.aggregateBars(
-      widget.bars1m,
+      effBars1m,
       _tfMinutes,
     );
 
@@ -262,8 +328,8 @@ class _OptionPremiumChartState extends State<OptionPremiumChart> {
 
     final overlays = OptionPremiumChartMath.computeDailySessionOverlays(
       bars: aggBars,
-      liveLtp: widget.liveLtp > 0 ? widget.liveLtp : aggBars.last.close,
-      liveExchangeAtp: widget.liveExchangeAtp,
+      liveLtp: effLiveLtp > 0 ? effLiveLtp : aggBars.last.close,
+      liveExchangeAtp: effAtp,
     );
     final fullWf = WilliamsFractalEngine.detect(
       aggBars,
@@ -273,7 +339,7 @@ class _OptionPremiumChartState extends State<OptionPremiumChart> {
     );
     final mtfSr = _showMtfZones
         ? MtfSrZonesEngine.analyze(
-            bars1m: widget.bars1m,
+            bars1m: effBars1m,
             chartTfMinutes: _tfMinutes,
             isIndexSpot: widget.isIndexSpot,
           )
@@ -586,7 +652,7 @@ class _OptionPremiumChartState extends State<OptionPremiumChart> {
                         wfResLevels: fullWf.resistanceLevels,
                         wfSupLevels: fullWf.supportLevels,
                         wfLabel: 'W${fullWf.effectiveLeftBars}',
-                        liveLtp: widget.liveLtp > 0 ? widget.liveLtp : visBars.last.close,
+                        liveLtp: effLiveLtp > 0 ? effLiveLtp : visBars.last.close,
                         slLine: _showTradeLines ? widget.slLine : null,
                         tpLine: _showTradeLines ? widget.tpLine : null,
                         pdhLine: _showTradeLines ? widget.pdhLine : null,
@@ -594,7 +660,7 @@ class _OptionPremiumChartState extends State<OptionPremiumChart> {
                         pwhLine: _showTradeLines ? widget.pwhLine : null,
                         pwlLine: _showTradeLines ? widget.pwlLine : null,
                         kronosTargetLine:
-                            _showTradeLines ? widget.kronosTargetLine : null,
+                            _showTradeLines ? effKronosTarget : null,
                         footprint: widget.topFootprint,
                         showMtfZones: _showMtfZones,
                         showVwap: _showVwap,
@@ -692,7 +758,7 @@ class _OptionPremiumChartState extends State<OptionPremiumChart> {
   }
 }
 
-class _FullscreenChartDialog extends StatelessWidget {
+class _FullscreenChartDialog extends StatefulWidget {
   final String symbolTitle;
   final List<SessionOptionBar> bars1m;
   final double liveLtp;
@@ -707,6 +773,7 @@ class _FullscreenChartDialog extends StatelessWidget {
   final InstitutionalFootprintEvent? topFootprint;
   final List<int> availableTimeframes;
   final bool isIndexSpot;
+  final LiveChartFeedSnapshot Function()? liveFeedBuilder;
 
   const _FullscreenChartDialog({
     required this.symbolTitle,
@@ -723,40 +790,107 @@ class _FullscreenChartDialog extends StatelessWidget {
     this.topFootprint,
     this.availableTimeframes = const [1, 3, 5],
     this.isIndexSpot = false,
+    this.liveFeedBuilder,
   });
+
+  @override
+  State<_FullscreenChartDialog> createState() => _FullscreenChartDialogState();
+}
+
+class _FullscreenChartDialogState extends State<_FullscreenChartDialog> {
+  Timer? _timer;
+  double _prevLtp = 0.0;
+  int _flashDir = 0; // +1 up, -1 down, 0 flat
+
+  @override
+  void initState() {
+    super.initState();
+    _prevLtp = widget.liveLtp;
+    if (widget.liveFeedBuilder != null) {
+      _timer = Timer.periodic(const Duration(milliseconds: 500), (_) {
+        if (!mounted) return;
+        final snap = widget.liveFeedBuilder!();
+        if (snap.liveLtp > 0 && (snap.liveLtp - _prevLtp).abs() > 1e-4) {
+          _flashDir = snap.liveLtp > _prevLtp ? 1 : -1;
+          _prevLtp = snap.liveLtp;
+        }
+        setState(() {});
+      });
+    }
+  }
+
+  @override
+  void dispose() {
+    _timer?.cancel();
+    super.dispose();
+  }
 
   @override
   Widget build(BuildContext context) {
     final screenH = MediaQuery.of(context).size.height;
+    final snap = widget.liveFeedBuilder?.call();
+    final curBars = (snap != null && snap.bars1m.isNotEmpty) ? snap.bars1m : widget.bars1m;
+    final curLtp = (snap != null && snap.liveLtp > 0) ? snap.liveLtp : widget.liveLtp;
+    final curAtp = snap?.liveExchangeAtp ?? widget.liveExchangeAtp;
+    final curKronos = snap?.kronosTargetLine ?? widget.kronosTargetLine;
+    final ltpCol = _flashDir > 0
+        ? const Color(0xFF4ADE80)
+        : (_flashDir < 0 ? const Color(0xFFF87171) : Colors.white);
+
     return Scaffold(
       backgroundColor: QuantTheme.bgMain,
       appBar: AppBar(
         backgroundColor: QuantTheme.headerNavy,
         foregroundColor: Colors.white,
-        title: Text(
-          '$symbolTitle • ${liveLtp.toStringAsFixed(1)}',
-          style: QuantTheme.heading(size: 14, color: Colors.white),
+        title: Row(
+          children: [
+            Expanded(
+              child: Text(
+                '${widget.symbolTitle} • ${curLtp.toStringAsFixed(2)}',
+                overflow: TextOverflow.ellipsis,
+                style: QuantTheme.heading(size: 14, color: ltpCol),
+              ),
+            ),
+            if (widget.liveFeedBuilder != null)
+              Container(
+                padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                decoration: BoxDecoration(
+                  color: const Color(0xFF16A34A).withOpacity(0.25),
+                  borderRadius: BorderRadius.circular(4),
+                  border: Border.all(color: const Color(0xFF4ADE80), width: 0.7),
+                ),
+                child: Text(
+                  'LIVE',
+                  style: QuantTheme.mono(
+                    size: 8.5,
+                    color: const Color(0xFF4ADE80),
+                    weight: FontWeight.w800,
+                  ),
+                ),
+              ),
+          ],
         ),
       ),
       body: Padding(
         padding: const EdgeInsets.all(10),
         child: OptionPremiumChart(
-          symbolTitle: symbolTitle,
-          bars1m: bars1m,
-          liveLtp: liveLtp,
-          liveExchangeAtp: liveExchangeAtp,
-          slLine: slLine,
-          tpLine: tpLine,
-          pdhLine: pdhLine,
-          pdlLine: pdlLine,
-          pwhLine: pwhLine,
-          pwlLine: pwlLine,
-          kronosTargetLine: kronosTargetLine,
-          topFootprint: topFootprint,
-          availableTimeframes: availableTimeframes,
-          isIndexSpot: isIndexSpot,
+          symbolTitle: widget.symbolTitle,
+          bars1m: curBars,
+          liveLtp: curLtp,
+          liveExchangeAtp: curAtp,
+          slLine: widget.slLine,
+          tpLine: widget.tpLine,
+          pdhLine: widget.pdhLine,
+          pdlLine: widget.pdlLine,
+          pwhLine: widget.pwhLine,
+          pwlLine: widget.pwlLine,
+          kronosTargetLine: curKronos,
+          topFootprint: widget.topFootprint,
+          availableTimeframes: widget.availableTimeframes,
+          isIndexSpot: widget.isIndexSpot,
           chartHeight: math.max(320.0, screenH - 255.0),
           isFullscreen: true,
+          liveFeedBuilder: widget.liveFeedBuilder,
         ),
       ),
     );
