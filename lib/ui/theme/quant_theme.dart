@@ -203,14 +203,14 @@ class QuantPanel extends StatelessWidget {
           end: Alignment.bottomRight,
           colors: [
             backgroundColor,
-            Color.lerp(backgroundColor, accentViolet, 0.045)!,
+            Color.lerp(backgroundColor, QuantTheme.accentViolet, 0.045)!,
           ],
         ),
         borderRadius: BorderRadius.circular(radius),
         border: Border.all(color: borderColor, width: 1.0),
         boxShadow: [
           BoxShadow(
-            color: accent.withOpacity(0.12),
+            color: QuantTheme.accent.withOpacity(0.12),
             blurRadius: 12,
             offset: const Offset(0, 4),
           ),
