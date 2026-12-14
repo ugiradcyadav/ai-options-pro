@@ -438,16 +438,16 @@ class _OptionPremiumChartState extends State<OptionPremiumChart> {
                   const SizedBox(width: 4),
                 ],
                 const SizedBox(width: 2),
-                _toggleChip('MTF', _showMtfZones, const Color(0xFF2962FF),
+                _toggleChip('MTF', _showMtfZones, QuantTheme.accent,
                     () => setState(() => _showMtfZones = !_showMtfZones)),
                 const SizedBox(width: 4),
-                _toggleChip('WF$_wfLeftBars', _showSr, const Color(0xFF0D9488),
+                _toggleChip('WF$_wfLeftBars', _showSr, QuantTheme.accentCyan,
                     _cycleWilliamsFractal),
                 const SizedBox(width: 4),
-                _toggleChip('VWAP', _showVwap, const Color(0xFF9333EA),
+                _toggleChip('VWAP', _showVwap, QuantTheme.accentViolet,
                     () => setState(() => _showVwap = !_showVwap)),
                 const SizedBox(width: 4),
-                _toggleChip('6/9E', _showEma, const Color(0xFF0284C7),
+                _toggleChip('6/9E', _showEma, QuantTheme.accentCyan,
                     () => setState(() => _showEma = !_showEma)),
                 const SizedBox(width: 4),
                 _toggleChip('S/R', _showSr, QuantTheme.positive,
@@ -491,14 +491,14 @@ class _OptionPremiumChartState extends State<OptionPremiumChart> {
                     Text(
                       '${OptionPremiumChartMath.formatIstTime(selBar.minuteBucketMs)} (${_tfMinutes}m)',
                       style: QuantTheme.mono(
-                          size: 8.8,
-                          color: QuantTheme.headerNavy,
+                          size: 9.2,
+                          color: QuantTheme.textSecondary,
                           weight: FontWeight.w800),
                     ),
                     Text(
                       'O ${selBar.open.toStringAsFixed(1)}  H ${selBar.high.toStringAsFixed(1)}  L ${selBar.low.toStringAsFixed(1)}  C ${selBar.close.toStringAsFixed(1)}',
                       style: QuantTheme.mono(
-                        size: 8.8,
+                        size: 9.2,
                         color: isBullSel
                             ? QuantTheme.positive
                             : QuantTheme.negative,
@@ -511,7 +511,7 @@ class _OptionPremiumChartState extends State<OptionPremiumChart> {
                 Text(
                   'V ${OptionPremiumChartMath.formatCompactVol(selBar.barVolume)} • VWAP ${selVwap.toStringAsFixed(1)} • 6E ${selEma6.toStringAsFixed(1)} / 9E ${selEma9.toStringAsFixed(1)}',
                   style: QuantTheme.mono(
-                      size: 8.2, color: const Color(0xFF9333EA)),
+                      size: 9.0, color: QuantTheme.accentViolet),
                 ),
                 if (_showMtfZones && mtfSr.totalActive > 0) ...[
                   const SizedBox(height: 2),
@@ -525,8 +525,8 @@ class _OptionPremiumChartState extends State<OptionPremiumChart> {
                           'S ${mtfSr.nearestSupport != null ? "${fmtPx(mtfSr.nearestSupport!)} (${mtfSr.nearestSupportDistPct?.toStringAsFixed(2) ?? ""}%)" : "--"}',
                           overflow: TextOverflow.ellipsis,
                           style: QuantTheme.mono(
-                            size: 8.0,
-                            color: const Color(0xFF2962FF),
+                            size: 8.8,
+                            color: QuantTheme.accent,
                             weight: FontWeight.w800,
                           ),
                         ),
@@ -561,8 +561,8 @@ class _OptionPremiumChartState extends State<OptionPremiumChart> {
                   Text(
                     'WF${fullWf.effectiveLeftBars}L Swings: High ${lastSwH != null ? lastSwH.toStringAsFixed(1) : "--"}  •  Low ${lastSwL != null ? lastSwL.toStringAsFixed(1) : "--"}',
                     style: QuantTheme.mono(
-                        size: 8.2,
-                        color: const Color(0xFF0D9488),
+                        size: 9.0,
+                        color: QuantTheme.accentCyan,
                         weight: FontWeight.w800),
                   ),
                 ],
@@ -1182,13 +1182,29 @@ class _OptionPremiumChartPainter extends CustomPainter {
     // 4. PDH / PDL / PWH / PWL / Kronos Target / Institutional Footprint / SL / TP Lines
     if (pdhLine != null && pdhLine! >= minP && pdhLine! <= maxP) {
       final y = yOf(pdhLine!);
-      _drawDashedHLine(canvas, y, plotW, const Color(0xFF2962FF), dash: 4, gap: 4, width: 1.0);
-      _drawRightTag(canvas, plotW, y, 'PDH', const Color(0xFF2962FF));
+      _drawDashedHLine(
+        canvas,
+        y,
+        plotW,
+        QuantTheme.accent,
+        dash: 4,
+        gap: 4,
+        width: 1.0,
+      );
+      _drawRightTag(canvas, plotW, y, 'PDH', QuantTheme.accent);
     }
     if (pdlLine != null && pdlLine! >= minP && pdlLine! <= maxP) {
       final y = yOf(pdlLine!);
-      _drawDashedHLine(canvas, y, plotW, const Color(0xFF2962FF), dash: 4, gap: 4, width: 1.0);
-      _drawRightTag(canvas, plotW, y, 'PDL', const Color(0xFF2962FF));
+      _drawDashedHLine(
+        canvas,
+        y,
+        plotW,
+        QuantTheme.accent,
+        dash: 4,
+        gap: 4,
+        width: 1.0,
+      );
+      _drawRightTag(canvas, plotW, y, 'PDL', QuantTheme.accent);
     }
     if (pwhLine != null && pwhLine! >= minP && pwhLine! <= maxP) {
       final y = yOf(pwhLine!);
@@ -1212,7 +1228,7 @@ class _OptionPremiumChartPainter extends CustomPainter {
         footprint!.priceLevel <= maxP) {
       final isBull = footprint!.type == InstitutionalFootprintType.instLong ||
           footprint!.type == InstitutionalFootprintType.shortCovering;
-      final fc = isBull ? const Color(0xFF0D9488) : const Color(0xFFDC2626);
+      final fc = isBull ? QuantTheme.positive : QuantTheme.negative;
       final fy = yOf(footprint!.priceLevel);
       _drawDashedHLine(canvas, fy, plotW, fc, dash: 3, gap: 3, width: 1.1);
       _drawText(
@@ -1301,11 +1317,11 @@ class _OptionPremiumChartPainter extends CustomPainter {
 
     // 7. Daily-Reset Session VWAP + 6 EMA + 9 EMA
     if (showVwap) {
-      _drawLineSeries(canvas, vwap, xOf, yOf, const Color(0xFF9333EA), 1.7);
+      _drawLineSeries(canvas, vwap, xOf, yOf, QuantTheme.accentViolet, 1.7);
     }
     if (showEma) {
-      _drawLineSeries(canvas, ema6, xOf, yOf, const Color(0xFF0284C7), 1.35);
-      _drawLineSeries(canvas, ema9, xOf, yOf, const Color(0xFFD97706), 1.35);
+      _drawLineSeries(canvas, ema6, xOf, yOf, QuantTheme.accentCyan, 1.35);
+      _drawLineSeries(canvas, ema9, xOf, yOf, QuantTheme.warning, 1.35);
     }
 
     // 8. Live LTP horizontal dotted marker + right-axis pill
@@ -1360,7 +1376,7 @@ class _OptionPremiumChartPainter extends CustomPainter {
         plotW,
         cy,
         cVal >= 1000 ? cVal.toStringAsFixed(0) : cVal.toStringAsFixed(1),
-        const Color(0xFF334155),
+        QuantTheme.textSecondary,
       );
     }
   }

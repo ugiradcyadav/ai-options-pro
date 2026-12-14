@@ -130,7 +130,7 @@ class _HomeScreenState extends State<HomeScreen> {
     final indices = UnderlyingIndex.values;
 
     return RefreshIndicator(
-      color: QuantTheme.headerNavy,
+      color: QuantTheme.accentCyan,
       backgroundColor: QuantTheme.bgPanel,
       onRefresh: () async {
         _lastSparkSyncMs = 0;
@@ -649,7 +649,7 @@ class _HomeScreenState extends State<HomeScreen> {
     return Container(
       clipBehavior: Clip.antiAlias,
       decoration: BoxDecoration(
-        color: QuantTheme.headerNavy,
+        color: QuantTheme.commandNavy,
         borderRadius: BorderRadius.circular(14),
         border: Border.all(color: QuantTheme.headerNavySoft, width: 1.2),
         boxShadow: const [
@@ -690,9 +690,9 @@ class _HomeScreenState extends State<HomeScreen> {
                   begin: Alignment.centerLeft,
                   end: Alignment.centerRight,
                   colors: [
-                    QuantTheme.headerNavy,
-                    Color(0xE60F1E36),
-                    Color(0x660F1E36),
+                    QuantTheme.commandNavy,
+                    Color(0xE60B1422),
+                    Color(0x660B1422),
                   ],
                   stops: [0.0, 0.52, 1.0],
                 ),
@@ -715,7 +715,7 @@ class _HomeScreenState extends State<HomeScreen> {
                         border: Border.all(
                             color: QuantTheme.positive.withOpacity(0.85),
                             width: 1.6),
-                        color: QuantTheme.headerNavySoft,
+                        color: QuantTheme.bgElevated,
                       ),
                       clipBehavior: Clip.antiAlias,
                       child: Image.asset(
@@ -766,7 +766,7 @@ class _HomeScreenState extends State<HomeScreen> {
                         if (!ExecutionEngine.liveTradingUnlocked) {
                           ScaffoldMessenger.of(context).showSnackBar(
                             const SnackBar(
-                              backgroundColor: QuantTheme.headerNavy,
+                              backgroundColor: QuantTheme.commandNavy,
                               content: Text(
                                 'Sadhu AI is Paper-only until Phase 2 real broker adapter & 15-day paper gates pass.',
                               ),
@@ -797,6 +797,14 @@ class _HomeScreenState extends State<HomeScreen> {
     DataHealthStatus health,
   ) {
     final active = u == selectedIdx;
+    const indexAccents = [
+      QuantTheme.accentCyan,
+      QuantTheme.accentViolet,
+      QuantTheme.warning,
+      QuantTheme.positive,
+    ];
+    final indexAccent =
+        indexAccents[UnderlyingIndex.values.indexOf(u) % indexAccents.length];
     final sp = engine.spotPrices[u] ?? 0.0;
     final chg = engine.spotChangePct[u] ?? 0.0;
     final exp = engine.selectedExpiry[u] ?? '';
@@ -807,7 +815,7 @@ class _HomeScreenState extends State<HomeScreen> {
     return QuantPanel(
       padding: const EdgeInsets.all(11),
       backgroundColor: active ? QuantTheme.bgElevated : QuantTheme.bgPanel,
-      borderColor: active ? QuantTheme.headerNavy : QuantTheme.border,
+      borderColor: indexAccent.withOpacity(active ? 0.9 : 0.42),
       onTap: () {
         UiHaptics.tap();
         widget.appState.setSelectedUnderlying(u);
@@ -821,16 +829,15 @@ class _HomeScreenState extends State<HomeScreen> {
               Text(
                 u.label,
                 style: QuantTheme.heading(
-                  size: 10.5,
-                  color:
-                      active ? QuantTheme.headerNavy : QuantTheme.textSecondary,
+                  size: 11,
+                  color: active ? indexAccent : QuantTheme.textSecondary,
                 ),
               ),
               if (hasIdxData)
                 Text(
                   '${isPos ? "+" : ""}${chg.toStringAsFixed(2)}%',
                   style: QuantTheme.mono(
-                    size: 9.5,
+                    size: 10.5,
                     color: isPos ? QuantTheme.positive : QuantTheme.negative,
                   ),
                 ),
@@ -845,7 +852,7 @@ class _HomeScreenState extends State<HomeScreen> {
                 child: Text(
                   hasIdxData ? sp.toStringAsFixed(2) : 'NO DATA',
                   style: QuantTheme.mono(
-                    size: 13,
+                    size: 15,
                     color:
                         hasIdxData ? QuantTheme.textPrimary : QuantTheme.negative,
                     weight: FontWeight.w800,
@@ -868,7 +875,7 @@ class _HomeScreenState extends State<HomeScreen> {
           const SizedBox(height: 2),
           Text(
             exp.isNotEmpty ? 'Exp: $exp' : 'Exp: --',
-            style: QuantTheme.label(size: 9),
+            style: QuantTheme.label(size: 10),
           ),
         ],
       ),

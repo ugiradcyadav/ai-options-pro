@@ -2,33 +2,34 @@ import 'dart:math' as math;
 import 'package:flutter/material.dart';
 
 class QuantTheme {
-  // Bright institutional palette with vivid controls and high-contrast data surfaces.
-  static const Color bgMain = Color(0xFFF2F5FC);
-  static const Color bgSecondary = Color(0xFFE7ECF8);
-  static const Color bgPanel = Color(0xFFFFFFFF);
-  static const Color bgElevated = Color(0xFFF5F7FF);
-  static const Color headerNavy = Color(0xFF0F1E36);
-  static const Color headerNavySoft = Color(0xFF203D68);
-  static const Color border = Color(0xFFC9D3E5);
-  static const Color accent = Color(0xFF3155D9);
-  static const Color accentViolet = Color(0xFF7044C8);
-  static const Color accentCyan = Color(0xFF087F9C);
-  static const Color positive = Color(0xFF087A50);
-  static const Color negative = Color(0xFFC6283D);
-  static const Color warning = Color(0xFFB85C00);
-  static const Color textPrimary = Color(0xFF0F172A);
-  static const Color textSecondary = Color(0xFF334155);
+  // Deep terminal surfaces with luminous, high-contrast market accents.
+  static const Color bgMain = Color(0xFF070B14);
+  static const Color bgSecondary = Color(0xFF0B1322);
+  static const Color bgPanel = Color(0xFF101A2B);
+  static const Color bgElevated = Color(0xFF14233A);
+  static const Color headerNavy = Color(0xFF3B68E8);
+  static const Color headerNavySoft = Color(0xFF273D73);
+  static const Color commandNavy = Color(0xFF080E19);
+  static const Color border = Color(0xFF293A55);
+  static const Color accent = Color(0xFF4D83FF);
+  static const Color accentViolet = Color(0xFFC2A0FF);
+  static const Color accentCyan = Color(0xFF55E6FF);
+  static const Color positive = Color(0xFF47E89A);
+  static const Color negative = Color(0xFFFF718A);
+  static const Color warning = Color(0xFFFFC36B);
+  static const Color textPrimary = Color(0xFFE6EEFF);
+  static const Color textSecondary = Color(0xFFA9B6CB);
 
   static ThemeData buildTheme() {
     return ThemeData(
-      brightness: Brightness.light,
+      brightness: Brightness.dark,
       scaffoldBackgroundColor: bgMain,
-      primaryColor: headerNavy,
+      primaryColor: accent,
       canvasColor: bgSecondary,
       dividerColor: border,
       fontFamily: 'sans-serif',
-      colorScheme: const ColorScheme.light(
-        primary: accent,
+      colorScheme: const ColorScheme.dark(
+        primary: headerNavy,
         secondary: accentCyan,
         surface: bgPanel,
         error: negative,
@@ -36,9 +37,29 @@ class QuantTheme {
         onSurface: textPrimary,
         tertiary: accentViolet,
       ),
+      iconTheme: const IconThemeData(color: accentCyan),
+      textSelectionTheme: const TextSelectionThemeData(
+        cursorColor: accentCyan,
+        selectionColor: Color(0x6655E6FF),
+        selectionHandleColor: accentCyan,
+      ),
+      inputDecorationTheme: InputDecorationTheme(
+        filled: true,
+        fillColor: bgSecondary,
+        labelStyle: const TextStyle(color: textSecondary),
+        hintStyle: const TextStyle(color: textSecondary),
+        enabledBorder: OutlineInputBorder(
+          borderRadius: BorderRadius.circular(9),
+          borderSide: const BorderSide(color: border),
+        ),
+        focusedBorder: OutlineInputBorder(
+          borderRadius: BorderRadius.circular(9),
+          borderSide: const BorderSide(color: accentCyan, width: 1.4),
+        ),
+      ),
       elevatedButtonTheme: ElevatedButtonThemeData(
         style: ElevatedButton.styleFrom(
-          backgroundColor: accent,
+          backgroundColor: headerNavy,
           foregroundColor: Colors.white,
           disabledBackgroundColor: border,
           disabledForegroundColor: textSecondary,
@@ -62,9 +83,9 @@ class QuantTheme {
       ),
       iconButtonTheme: IconButtonThemeData(
         style: IconButton.styleFrom(
-          foregroundColor: accent,
-          backgroundColor: accent.withOpacity(0.08),
-          highlightColor: accent.withOpacity(0.16),
+          foregroundColor: accentCyan,
+          backgroundColor: accentCyan.withOpacity(0.08),
+          highlightColor: accentCyan.withOpacity(0.18),
         ),
       ),
       pageTransitionsTheme: const PageTransitionsTheme(
@@ -73,7 +94,7 @@ class QuantTheme {
         },
       ),
       appBarTheme: const AppBarTheme(
-        backgroundColor: headerNavy,
+        backgroundColor: commandNavy,
         foregroundColor: Colors.white,
         elevation: 0,
         centerTitle: false,
@@ -177,14 +198,21 @@ class QuantPanel extends StatelessWidget {
       margin: margin,
       padding: padding,
       decoration: BoxDecoration(
-        color: backgroundColor,
+        gradient: LinearGradient(
+          begin: Alignment.topLeft,
+          end: Alignment.bottomRight,
+          colors: [
+            backgroundColor,
+            Color.lerp(backgroundColor, accentViolet, 0.045)!,
+          ],
+        ),
         borderRadius: BorderRadius.circular(radius),
         border: Border.all(color: borderColor, width: 1.0),
-        boxShadow: const [
+        boxShadow: [
           BoxShadow(
-            color: Color(0x120F1E36),
-            blurRadius: 10,
-            offset: Offset(0, 3),
+            color: accent.withOpacity(0.12),
+            blurRadius: 12,
+            offset: const Offset(0, 4),
           ),
         ],
       ),

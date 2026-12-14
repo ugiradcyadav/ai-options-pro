@@ -201,7 +201,7 @@ class _AppLockGateState extends State<AppLockGate> with WidgetsBindingObserver {
 
   Widget _buildLockShield() {
     return Scaffold(
-      backgroundColor: QuantTheme.headerNavy,
+      backgroundColor: QuantTheme.commandNavy,
       body: SafeArea(
         child: Center(
           child: Padding(
