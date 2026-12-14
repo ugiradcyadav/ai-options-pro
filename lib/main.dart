@@ -182,8 +182,11 @@ class MainTerminalShell extends StatefulWidget {
 }
 
 class _MainTerminalShellState extends State<MainTerminalShell>
-    with WidgetsBindingObserver {
+    with WidgetsBindingObserver, SingleTickerProviderStateMixin {
   int _currentIndex = 0;
+  late final AnimationController _tabTransitionController;
+  late final Animation<Offset> _tabTransition;
+  late final Animation<double> _tabFade;
 
   late final Listenable _homeSlices;
   late final Listenable _marketSlices;
@@ -195,6 +198,23 @@ class _MainTerminalShellState extends State<MainTerminalShell>
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
+    _tabTransitionController = AnimationController(
+      vsync: this,
+      duration: const Duration(milliseconds: 260),
+      value: 1,
+    );
+    final tabCurve = CurvedAnimation(
+      parent: _tabTransitionController,
+      curve: Curves.easeOutCubic,
+    );
+    _tabTransition = Tween<Offset>(
+      begin: const Offset(0.018, 0),
+      end: Offset.zero,
+    ).animate(tabCurve);
+    _tabFade = CurvedAnimation(
+      parent: _tabTransitionController,
+      curve: Curves.easeOut,
+    );
     final s = widget.appState;
     _homeSlices = Listenable.merge([
       s.quotesVersion,
@@ -233,6 +253,7 @@ class _MainTerminalShellState extends State<MainTerminalShell>
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
+    _tabTransitionController.dispose();
     widget.appState.pauseRuntime();
     MarketDataEngine.instance.disposeEngine();
     super.dispose();
@@ -243,6 +264,7 @@ class _MainTerminalShellState extends State<MainTerminalShell>
     final next = idx.clamp(0, 4);
     if (next == _currentIndex) return;
     setState(() => _currentIndex = next);
+    _tabTransitionController.forward(from: 0);
   }
 
   @override
@@ -250,38 +272,44 @@ class _MainTerminalShellState extends State<MainTerminalShell>
     return Scaffold(
       backgroundColor: QuantTheme.bgMain,
       body: SafeArea(
-        child: IndexedStack(
-          index: _currentIndex,
-          children: [
-            _SliceTabScope(
-              listenable: _homeSlices,
-              isActive: _currentIndex == 0,
-              builder: (_) => HomeScreen(
-                appState: widget.appState,
-                onNavigateTab: _switchToTab,
-              ),
+        child: FadeTransition(
+          opacity: _tabFade,
+          child: SlideTransition(
+            position: _tabTransition,
+            child: IndexedStack(
+              index: _currentIndex,
+              children: [
+                _SliceTabScope(
+                  listenable: _homeSlices,
+                  isActive: _currentIndex == 0,
+                  builder: (_) => HomeScreen(
+                    appState: widget.appState,
+                    onNavigateTab: _switchToTab,
+                  ),
+                ),
+                _SliceTabScope(
+                  listenable: _marketSlices,
+                  isActive: _currentIndex == 1,
+                  builder: (_) => OptionChainScreen(appState: widget.appState),
+                ),
+                _SliceTabScope(
+                  listenable: _signalSlices,
+                  isActive: _currentIndex == 2,
+                  builder: (_) => SignalsScreen(appState: widget.appState),
+                ),
+                _SliceTabScope(
+                  listenable: _orderSlices,
+                  isActive: _currentIndex == 3,
+                  builder: (_) => PositionsScreen(appState: widget.appState),
+                ),
+                _SliceTabScope(
+                  listenable: _settingsSlices,
+                  isActive: _currentIndex == 4,
+                  builder: (_) => SettingsScreen(appState: widget.appState),
+                ),
+              ],
             ),
-            _SliceTabScope(
-              listenable: _marketSlices,
-              isActive: _currentIndex == 1,
-              builder: (_) => OptionChainScreen(appState: widget.appState),
-            ),
-            _SliceTabScope(
-              listenable: _signalSlices,
-              isActive: _currentIndex == 2,
-              builder: (_) => SignalsScreen(appState: widget.appState),
-            ),
-            _SliceTabScope(
-              listenable: _orderSlices,
-              isActive: _currentIndex == 3,
-              builder: (_) => PositionsScreen(appState: widget.appState),
-            ),
-            _SliceTabScope(
-              listenable: _settingsSlices,
-              isActive: _currentIndex == 4,
-              builder: (_) => SettingsScreen(appState: widget.appState),
-            ),
-          ],
+          ),
         ),
       ),
       bottomNavigationBar: Container(
