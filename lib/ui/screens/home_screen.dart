@@ -1,3 +1,4 @@
+import '../widgets/neon_terminal_widgets.dart';
 import 'package:ai_options_pro/core/app_error_logger.dart';
 import 'dart:math' as math;
 import 'package:flutter/material.dart';
@@ -286,10 +287,22 @@ class _HomeScreenState extends State<HomeScreen> {
                 context,
                 index: appState.selectedIndex,
               ),
-              child: SpotCandleAnomalyCard(report: appState.activeSpotAnomaly),
+              child: NeonGlowCard(
+                glowColor: const Color(0xFF14B8A6),
+                secondaryGlowColor: const Color(0xFF8B5CF6),
+                padding: EdgeInsets.zero,
+                backdropPainter: const NeonCandleBackdropPainter(),
+                child: SpotCandleAnomalyCard(report: appState.activeSpotAnomaly),
+              ),
             ),
             const SizedBox(height: 10),
-            BuyerEdgeCard(edge: appState.activeBuyerEdge),
+            NeonGlowCard(
+                glowColor: const Color(0xFFF59E0B),
+                secondaryGlowColor: const Color(0xFFEC4899),
+                padding: EdgeInsets.zero,
+                backdropPainter: const NeonBarsBackdropPainter(),
+                child: BuyerEdgeCard(edge: appState.activeBuyerEdge),
+              ),
             const SizedBox(height: 12),
 
             // 5. LAYER 1 (MINOR): Futures Basis, 0-DTE Straddle Decay, Depth Ladder, Heavyweights & ORB

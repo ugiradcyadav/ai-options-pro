@@ -28,9 +28,9 @@ Future<void> main() async {
   ]);
   SystemChrome.setSystemUIOverlayStyle(const SystemUiOverlayStyle(
     statusBarColor: QuantTheme.commandNavy,
-    statusBarIconBrightness: Brightness.light,
+    statusBarIconBrightness: Brightness.dark,
     systemNavigationBarColor: QuantTheme.commandNavy,
-    systemNavigationBarIconBrightness: Brightness.light,
+    systemNavigationBarIconBrightness: Brightness.dark,
   ));
 
   runApp(const AiOptionsProApp());
@@ -327,7 +327,7 @@ class _MainTerminalShellState extends State<MainTerminalShell>
           currentIndex: _currentIndex,
           onTap: _switchToTab,
           type: BottomNavigationBarType.fixed,
-          backgroundColor: QuantTheme.commandNavy,
+          backgroundColor: const Color(0xFF070D21),
           selectedItemColor: QuantTheme.accentCyan,
           unselectedItemColor: QuantTheme.textSecondary,
           selectedLabelStyle:

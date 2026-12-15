@@ -2,23 +2,27 @@ import 'dart:math' as math;
 import 'package:flutter/material.dart';
 
 class QuantTheme {
+  static const Color neonEmerald = Color(0xFF10F07A);
+  static const Color neonCrimson = Color(0xFFFF4567);
+  static const Color neonBlue = Color(0xFF2F74FF);
+  static const Color neonGold = Color(0xFFFFB020);
   // Deep terminal surfaces with luminous, high-contrast market accents.
-  static const Color bgMain = Color(0xFF070B14);
-  static const Color bgSecondary = Color(0xFF0B1322);
-  static const Color bgPanel = Color(0xFF101A2B);
-  static const Color bgElevated = Color(0xFF14233A);
-  static const Color headerNavy = Color(0xFF3B68E8);
-  static const Color headerNavySoft = Color(0xFF273D73);
+  static const Color bgMain = Color(0xFF050A1B);
+  static const Color bgSecondary = Color(0xFF09122B);
+  static const Color bgPanel = Color(0xFF0D1633);
+  static const Color bgElevated = Color(0xFF142147);
+  static const Color headerNavy = Color(0xFF2F74FF);
+  static const Color headerNavySoft = Color(0xFF1B3A7A);
   static const Color commandNavy = Color(0xFF080E19);
-  static const Color border = Color(0xFF293A55);
-  static const Color accent = Color(0xFF4D83FF);
-  static const Color accentViolet = Color(0xFFC2A0FF);
-  static const Color accentCyan = Color(0xFF55E6FF);
-  static const Color positive = Color(0xFF47E89A);
-  static const Color negative = Color(0xFFFF718A);
-  static const Color warning = Color(0xFFFFC36B);
-  static const Color textPrimary = Color(0xFFE6EEFF);
-  static const Color textSecondary = Color(0xFFA9B6CB);
+  static const Color border = Color(0xFF223568);
+  static const Color accent = Color(0xFF38BDF8);
+  static const Color accentViolet = Color(0xFF8B5CF6);
+  static const Color accentCyan = Color(0xFF22D3EE);
+  static const Color positive = Color(0xFF10F07A);
+  static const Color negative = Color(0xFFFF4567);
+  static const Color warning = Color(0xFFFFB020);
+  static const Color textPrimary = Color(0xFFF8FAFC);
+  static const Color textSecondary = Color(0xFF9DB2CE);
 
   static ThemeData buildTheme() {
     return ThemeData(
@@ -203,14 +207,14 @@ class QuantPanel extends StatelessWidget {
           end: Alignment.bottomRight,
           colors: [
             backgroundColor,
-            Color.lerp(backgroundColor, QuantTheme.accentViolet, 0.045)!,
+            Color.lerp(backgroundColor, QuantTheme.accentViolet, 0.14)!,
           ],
         ),
         borderRadius: BorderRadius.circular(radius),
         border: Border.all(color: borderColor, width: 1.0),
         boxShadow: [
           BoxShadow(
-            color: QuantTheme.accent.withOpacity(0.12),
+            color: const Color(0xFF2F74FF).withOpacity(0.22),
             blurRadius: 12,
             offset: const Offset(0, 4),
           ),
@@ -246,7 +250,7 @@ class QuantBadge extends StatelessWidget {
       decoration: BoxDecoration(
         color: darkSurface
             ? color.withOpacity(0.24)
-            : color.withOpacity(0.12),
+            : color.withOpacity(0.24),
         borderRadius: BorderRadius.circular(6),
         border: Border.all(
           color: darkSurface

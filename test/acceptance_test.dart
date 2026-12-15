@@ -1,3 +1,6 @@
+import 'package:flutter/material.dart';
+import 'package:ai_options_pro/ui/theme/quant_theme.dart';
+import 'package:ai_options_pro/ui/widgets/neon_terminal_widgets.dart';
 import 'package:ai_options_pro/engine/manual_live_execution_guard.dart';
 import 'dart:convert';
 import 'dart:typed_data';
@@ -3172,6 +3175,35 @@ void main() {
         nowMs: t0 + 5000,
       );
       expect(replay.allowed, isFalse);
+    });
+  });
+
+  group('Step 22: Neon Institutional Dark Terminal UI Palette & Vector Backdrops', () {
+    test('QuantTheme maintains crisp dark-terminal background & high-contrast neon palette', () {
+      // Dark midnight background with bright high-contrast foreground text
+      expect(QuantTheme.bgMain.computeLuminance(), lessThan(0.05));
+      expect(QuantTheme.textPrimary.computeLuminance(), greaterThan(0.75));
+      expect(QuantTheme.positive.computeLuminance(), greaterThan(0.25));
+      expect(QuantTheme.negative.computeLuminance(), greaterThan(0.15));
+    });
+
+    test('NeonTerminal custom painters & widgets instantiate cleanly without external assets', () {
+      const card = NeonGlowCard(
+        glowColor: Color(0xFF10F07A),
+        backdropPainter: NeonBullHeroBackdropPainter(),
+        child: SizedBox(width: 100, height: 60),
+      );
+      const pill = NeonPillButton(text: 'NO TRADE', color: Color(0xFF10F07A));
+      const spark = NeonMiniSparklinePainter(color: Color(0xFF10F07A), isPositive: true);
+      const candles = NeonCandleBackdropPainter();
+      const bars = NeonBarsBackdropPainter();
+      const target = NeonTargetBackdropPainter();
+      expect(card.borderRadius, equals(14));
+      expect(pill.text, equals('NO TRADE'));
+      expect(spark.isPositive, isTrue);
+      expect(candles, isNotNull);
+      expect(bars, isNotNull);
+      expect(target, isNotNull);
     });
   });
 }

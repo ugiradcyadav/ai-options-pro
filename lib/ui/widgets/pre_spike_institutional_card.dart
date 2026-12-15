@@ -7,6 +7,7 @@ import '../../engine/kronos_mini_engine.dart';
 import '../../engine/pre_spike_institutional_engine.dart';
 import '../theme/quant_theme.dart';
 import 'kronos_history_sheet.dart';
+import 'neon_terminal_widgets.dart';
 import 'pattern_scorecard_sheet.dart';
 import 'pre_spike_history_sheet.dart';
 import 'quick_trade_popup.dart';
@@ -136,86 +137,100 @@ class PreSpikeInstitutionalCard extends StatelessWidget {
                 final psCal = AutoQuantLifecycleEngine.instance.preSpikeCal;
                 final lifeSt = AutoQuantLifecycleEngine.instance.status;
 
-                // Zero-warmup merged SQLite + Live Pre-Spike & Institutional Prints
                 final spikes = AutoQuantLifecycleEngine.instance
                     .mergedSpikesForIndex(index.label, limit: 4);
                 final prints = AutoQuantLifecycleEngine.instance
                     .mergedFootprintsForIndex(index.label, limit: 4);
 
-                return Container(
-                  width: double.infinity,
-                  padding: const EdgeInsets.all(11),
-                  decoration: BoxDecoration(
-                    color: QuantTheme.bgPanel,
-                    borderRadius: BorderRadius.circular(12),
-                    border: Border.all(
-                      color: spikes.isNotEmpty
-                          ? QuantTheme.positive.withOpacity(0.65)
-                          : QuantTheme.border,
-                      width: spikes.isNotEmpty ? 1.2 : 0.8,
-                    ),
-                  ),
+                return NeonGlowCard(
+                  glowColor: spikes.isNotEmpty
+                      ? const Color(0xFF10F07A)
+                      : const Color(0xFF8B5CF6),
+                  secondaryGlowColor: const Color(0xFF2563EB),
+                  padding: const EdgeInsets.all(12),
+                  backdropPainter: const NeonTargetBackdropPainter(),
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
-                      // Header Row + Quick Action Buttons (SCORE | RADAR | HISTORY)
+                      // Header Row + Glowing Neon Action Pills (FLOW | SCORE | RADAR | HISTORY)
                       Row(
-                        mainAxisAlignment: MainAxisAlignment.spaceBetween,
                         children: [
+                          Container(
+                            width: 24,
+                            height: 24,
+                            decoration: BoxDecoration(
+                              shape: BoxShape.circle,
+                              gradient: const LinearGradient(
+                                colors: [Color(0xFFC084FC), Color(0xFF6366F1)],
+                              ),
+                              boxShadow: [
+                                BoxShadow(
+                                  color: const Color(0xFFA855F7).withOpacity(0.55),
+                                  blurRadius: 8,
+                                ),
+                              ],
+                            ),
+                            child: const Icon(
+                              Icons.bolt_rounded,
+                              size: 15,
+                              color: Colors.white,
+                            ),
+                          ),
+                          const SizedBox(width: 7),
                           Expanded(
                             child: Text(
                               '${index.label} Kronos Target & Pre-Spike',
-                              style: QuantTheme.heading(size: 11.5),
+                              overflow: TextOverflow.ellipsis,
+                              style: QuantTheme.heading(size: 11.8),
                             ),
-                          ),
-                          Row(
-                            mainAxisSize: MainAxisSize.min,
-                            children: [
-                              _miniBtn(
-                                'FLOW',
-                                const Color(0xFF7C3AED),
-                                () => UnusualFlowTapeSheet.show(context,
-                                    index: index),
-                              ),
-                              const SizedBox(width: 4),
-                              _miniBtn(
-                                'SCORE',
-                                QuantTheme.positive,
-                                () => PatternScorecardSheet.show(context,
-                                    index: index),
-                              ),
-                              const SizedBox(width: 4),
-                              _miniBtn(
-                                'RADAR',
-                                const Color(0xFF0284C7),
-                                () => PreSpikeHistorySheet.show(context,
-                                    index: index),
-                              ),
-                              const SizedBox(width: 4),
-                              _miniBtn(
-                                'HISTORY',
-                                QuantTheme.headerNavy,
-                                () => KronosHistorySheet.show(context,
-                                    index: index),
-                              ),
-                            ],
                           ),
                         ],
                       ),
                       const SizedBox(height: 6),
-                      // Clean & Simple Kronos 1m / 5m Spot Close -> Next Target Cards
-                      Row(
+                      Wrap(
+                        spacing: 5,
+                        runSpacing: 4,
                         children: [
-                          _simpleKronosBox('1m SPOT ESTIMATE', k1m, liveSpot),
-                          const SizedBox(width: 6),
-                          _simpleKronosBox('5m SPOT ESTIMATE', k5m, liveSpot),
+                          NeonPillButton(
+                            text: 'FLOW',
+                            color: const Color(0xFFA855F7),
+                            onTap: () => UnusualFlowTapeSheet.show(context,
+                                index: index),
+                          ),
+                          NeonPillButton(
+                            text: 'SCORE',
+                            color: const Color(0xFF10F07A),
+                            onTap: () => PatternScorecardSheet.show(context,
+                                index: index),
+                          ),
+                          NeonPillButton(
+                            text: 'RADAR',
+                            color: const Color(0xFF38BDF8),
+                            onTap: () => PreSpikeHistorySheet.show(context,
+                                index: index),
+                          ),
+                          NeonPillButton(
+                            text: 'HISTORY',
+                            color: const Color(0xFF3B82F6),
+                            onTap: () => KronosHistorySheet.show(context,
+                                index: index),
+                          ),
                         ],
                       ),
-                      const SizedBox(height: 4),
+                      const SizedBox(height: 8),
+                      // Glowing Amber/Emerald/Crimson 1m & 5m Spot Estimate Cards
+                      Row(
+                        children: [
+                          _simpleKronosBox('1m Spot Estimate', k1m, liveSpot),
+                          const SizedBox(width: 7),
+                          _simpleKronosBox('5m Spot Estimate', k5m, liveSpot),
+                        ],
+                      ),
+                      const SizedBox(height: 5),
                       Text(
                         'Kronos Dir Hit: 1m ${cal.directionalScored1m > 0 ? "${cal.directionalHitRate1mPct.toStringAsFixed(0)}%" : "--"} | 5m ${cal.directionalScored5m > 0 ? "${cal.directionalHitRate5mPct.toStringAsFixed(0)}%" : "--"} • Avg Err ±${cal.avgAbsErrorPts.toStringAsFixed(1)} pts • Auto-Cal ON',
                         style: QuantTheme.mono(
-                            size: 8.5, color: QuantTheme.textSecondary),
+                            size: 8.4, color: QuantTheme.textSecondary),
                       ),
                       if (lifeSt.lastAutoSyncNote != 'Idle') ...[
                         const SizedBox(height: 2),
@@ -227,7 +242,10 @@ class PreSpikeInstitutionalCard extends StatelessWidget {
                               weight: FontWeight.w700),
                         ),
                       ],
-                      const Divider(color: QuantTheme.border, height: 14),
+                      Divider(
+                        color: Colors.white.withOpacity(0.10),
+                        height: 14,
+                      ),
                       Row(
                         mainAxisAlignment: MainAxisAlignment.spaceBetween,
                         children: [
@@ -235,8 +253,8 @@ class PreSpikeInstitutionalCard extends StatelessWidget {
                             child: Text(
                               'PRE-SPIKE IGNITION RADAR (GATE ≥${psCal.minIgnitionThreshold.toStringAsFixed(0)}%)',
                               style: QuantTheme.mono(
-                                  size: 8.6,
-                                  color: QuantTheme.textSecondary,
+                                  size: 8.5,
+                                  color: const Color(0xFF93C5FD),
                                   weight: FontWeight.w800),
                             ),
                           ),
@@ -247,7 +265,7 @@ class PreSpikeInstitutionalCard extends StatelessWidget {
                               'VIEW LOG →',
                               style: QuantTheme.mono(
                                   size: 8.4,
-                                  color: QuantTheme.headerNavy,
+                                  color: const Color(0xFF38BDF8),
                                   weight: FontWeight.w800),
                             ),
                           ),
@@ -278,7 +296,7 @@ class PreSpikeInstitutionalCard extends StatelessWidget {
                                   : QuantTheme.negative);
 
                           return Opacity(
-                            opacity: tInfo.isStale ? 0.58 : 1.0,
+                            opacity: tInfo.isStale ? 0.62 : 1.0,
                             child: GestureDetector(
                               onTap: () => _openStrikePopup(
                                 context,
@@ -292,14 +310,14 @@ class PreSpikeInstitutionalCard extends StatelessWidget {
                                 width: double.infinity,
                                 margin: const EdgeInsets.only(bottom: 5),
                                 padding: const EdgeInsets.symmetric(
-                                    horizontal: 8, vertical: 6),
+                                    horizontal: 9, vertical: 7),
                                 decoration: BoxDecoration(
-                                  color: QuantTheme.positive.withOpacity(0.07),
-                                  borderRadius: BorderRadius.circular(8),
+                                  color: followCol.withOpacity(0.11),
+                                  borderRadius: BorderRadius.circular(9),
                                   border: Border.all(
                                     color: tInfo.isStale
-                                        ? QuantTheme.border
-                                        : QuantTheme.positive.withOpacity(0.45),
+                                        ? Colors.white.withOpacity(0.14)
+                                        : followCol.withOpacity(0.55),
                                   ),
                                 ),
                                 child: Column(
@@ -321,18 +339,18 @@ class PreSpikeInstitutionalCard extends StatelessWidget {
                                         ),
                                         Container(
                                           padding: const EdgeInsets.symmetric(
-                                              horizontal: 5, vertical: 1.5),
+                                              horizontal: 6, vertical: 2),
                                           decoration: BoxDecoration(
-                                            color: QuantTheme.headerNavy
-                                                .withOpacity(0.10),
+                                            color: const Color(0xFF1E3A8A)
+                                                .withOpacity(0.55),
                                             borderRadius:
-                                                BorderRadius.circular(4),
+                                                BorderRadius.circular(5),
                                           ),
                                           child: Text(
                                             '${tInfo.istTime} • ${tInfo.ageText}',
                                             style: QuantTheme.mono(
-                                              size: 8.1,
-                                              color: QuantTheme.headerNavy,
+                                              size: 8.0,
+                                              color: const Color(0xFFBAE6FD),
                                               weight: FontWeight.w800,
                                             ),
                                           ),
@@ -356,8 +374,8 @@ class PreSpikeInstitutionalCard extends StatelessWidget {
                       Text(
                         'INSTITUTIONAL ENTRY PRICE-POINT LABELS (TAP FOR CHART)',
                         style: QuantTheme.mono(
-                            size: 8.6,
-                            color: QuantTheme.textSecondary,
+                            size: 8.5,
+                            color: const Color(0xFF93C5FD),
                             weight: FontWeight.w800),
                       ),
                       const SizedBox(height: 5),
@@ -377,7 +395,7 @@ class PreSpikeInstitutionalCard extends StatelessWidget {
                                 ? QuantTheme.positive
                                 : QuantTheme.negative;
                             return Opacity(
-                              opacity: tInfo.isStale ? 0.58 : 1.0,
+                              opacity: tInfo.isStale ? 0.62 : 1.0,
                               child: GestureDetector(
                                 onTap: () => _openStrikePopup(
                                   context,
@@ -389,17 +407,17 @@ class PreSpikeInstitutionalCard extends StatelessWidget {
                                 ),
                                 child: Container(
                                   padding: const EdgeInsets.symmetric(
-                                      horizontal: 7, vertical: 4),
+                                      horizontal: 7, vertical: 4.5),
                                   decoration: BoxDecoration(
-                                    color: col.withOpacity(0.10),
-                                    borderRadius: BorderRadius.circular(6),
+                                    color: col.withOpacity(0.13),
+                                    borderRadius: BorderRadius.circular(7),
                                     border: Border.all(
-                                        color: col.withOpacity(0.45)),
+                                        color: col.withOpacity(0.55)),
                                   ),
                                   child: Text(
                                     '${tInfo.istTime.replaceAll(" IST", "")} (${tInfo.ageText}) • ${f.strike}${f.optionType} ${f.tagLabel} (${f.oiDelta >= 0 ? "+" : ""}${f.oiDelta} OI)',
                                     style: QuantTheme.mono(
-                                      size: 8.6,
+                                      size: 8.5,
                                       color: col,
                                       weight: FontWeight.w800,
                                     ),
@@ -420,47 +438,39 @@ class PreSpikeInstitutionalCard extends StatelessWidget {
     );
   }
 
-  Widget _miniBtn(String text, Color bg, VoidCallback onTap) {
-    return GestureDetector(
-      onTap: onTap,
-      child: Container(
-        padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 3),
-        decoration: BoxDecoration(
-          color: bg,
-          borderRadius: BorderRadius.circular(5),
-        ),
-        child: Text(
-          text,
-          style: QuantTheme.mono(
-            size: 8.0,
-            color: Colors.white,
-            weight: FontWeight.w800,
-          ),
-        ),
-      ),
-    );
-  }
-
   Widget _simpleKronosBox(String title, KronosMiniVerdict? v, double liveSpot) {
     final fmt = AutoQuantLifecycleEngine.formatSimpleKronosView(
       v,
       fallbackSpot: liveSpot,
     );
-    final Color col = v == null
-        ? QuantTheme.textSecondary
+    final Color rimCol = v == null
+        ? const Color(0xFF475569)
         : (v.bias == KronosMiniBias.bullish
-            ? QuantTheme.positive
+            ? const Color(0xFF10F07A)
             : (v.bias == KronosMiniBias.bearish
-                ? QuantTheme.negative
-                : QuantTheme.warning));
+                ? const Color(0xFFFF4567)
+                : const Color(0xFFF59E0B)));
 
     return Expanded(
       child: Container(
-        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
+        padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 7),
         decoration: BoxDecoration(
-          color: QuantTheme.bgMain,
-          borderRadius: BorderRadius.circular(8),
-          border: Border.all(color: col.withOpacity(0.42)),
+          gradient: LinearGradient(
+            begin: Alignment.topLeft,
+            end: Alignment.bottomRight,
+            colors: [
+              const Color(0xFF131D3B).withOpacity(0.92),
+              Color.lerp(const Color(0xFF0B132B), rimCol, 0.14)!,
+            ],
+          ),
+          borderRadius: BorderRadius.circular(10),
+          border: Border.all(color: rimCol.withOpacity(0.65), width: 1.0),
+          boxShadow: [
+            BoxShadow(
+              color: rimCol.withOpacity(0.14),
+              blurRadius: 8,
+            ),
+          ],
         ),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
@@ -473,8 +483,8 @@ class PreSpikeInstitutionalCard extends StatelessWidget {
                     title,
                     overflow: TextOverflow.ellipsis,
                     style: QuantTheme.mono(
-                      size: 7.8,
-                      color: QuantTheme.textSecondary,
+                      size: 8.1,
+                      color: const Color(0xFFCBD5E1),
                       weight: FontWeight.w700,
                     ),
                   ),
@@ -483,18 +493,18 @@ class PreSpikeInstitutionalCard extends StatelessWidget {
                   fmt.biasLine,
                   style: QuantTheme.mono(
                     size: 7.9,
-                    color: col,
+                    color: rimCol,
                     weight: FontWeight.w800,
                   ),
                 ),
               ],
             ),
-            const SizedBox(height: 3),
+            const SizedBox(height: 3.5),
             Text(
               fmt.closeLine,
               style: QuantTheme.mono(
-                size: 8.5,
-                color: QuantTheme.textPrimary,
+                size: 8.8,
+                color: Colors.white,
                 weight: FontWeight.w700,
               ),
             ),
@@ -502,8 +512,10 @@ class PreSpikeInstitutionalCard extends StatelessWidget {
             Text(
               fmt.targetLine,
               style: QuantTheme.mono(
-                size: 8.8,
-                color: col,
+                size: 9.0,
+                color: rimCol == const Color(0xFFF59E0B)
+                    ? const Color(0xFF10F07A)
+                    : rimCol,
                 weight: FontWeight.w800,
               ),
             ),
