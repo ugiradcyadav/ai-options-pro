@@ -1,3 +1,4 @@
+import 'package:ai_options_pro/engine/reopen_gap_catchup_engine.dart';
 import 'package:flutter/material.dart';
 import 'package:ai_options_pro/ui/theme/quant_theme.dart';
 import 'package:ai_options_pro/ui/widgets/neon_terminal_widgets.dart';
@@ -3204,6 +3205,61 @@ void main() {
       expect(candles, isNotNull);
       expect(bars, isNotNull);
       expect(target, isNotNull);
+    });
+  });
+
+  group('Step 23: Reopen Time-Gap Auto-Catchup Engine (Pause/Resume & Cold Restart)', () {
+    test('Detects >=2m resume/reopen/DB gap during IST market hours and skips tiny <2m ticks', () {
+      // Wednesday 11:30 IST = 06:00 UTC
+      final nowMs = DateTime.utc(2026, 12, 16, 6, 0).millisecondsSinceEpoch;
+
+      // 1. User minimized app for 15 minutes (11:15 -> 11:30 IST) -> MUST auto-fetch!
+      final resume15m = ReopenGapCatchUpEngine.evaluateReopenGap(
+        nowMs: nowMs,
+        lastStoredSpotBarMs: nowMs - 15 * 60000,
+        pausedAtMs: nowMs - 15 * 60000,
+        lastActiveMs: nowMs - 15 * 60000,
+      );
+      expect(resume15m.shouldFetch, isTrue);
+      expect(resume15m.gapMinutes, equals(15));
+
+      // 2. Cold restart after 40m app kill -> MUST auto-fetch!
+      final cold40m = ReopenGapCatchUpEngine.evaluateReopenGap(
+        nowMs: nowMs,
+        lastStoredSpotBarMs: nowMs - 40 * 60000,
+        lastActiveMs: nowMs - 40 * 60000,
+      );
+      expect(cold40m.shouldFetch, isTrue);
+      expect(cold40m.gapMinutes, equals(40));
+
+      // 3. Up-to-date (< 2m ago) -> no redundant fetch!
+      final fresh = ReopenGapCatchUpEngine.evaluateReopenGap(
+        nowMs: nowMs,
+        lastStoredSpotBarMs: nowMs - 45000,
+        pausedAtMs: nowMs - 30000,
+        lastActiveMs: nowMs - 30000,
+      );
+      expect(fresh.shouldFetch, isFalse);
+
+      // 4. Post-close reopen at 16:15 IST when last bar was 14:45 IST -> clamps to 15:30 IST (45m gap)!
+      final postCloseMs = DateTime.utc(2026, 12, 16, 10, 45).millisecondsSinceEpoch; // 16:15 IST
+      final bar1445Ms = DateTime.utc(2026, 12, 16, 9, 15).millisecondsSinceEpoch; // 14:45 IST
+      final postCloseGap = ReopenGapCatchUpEngine.evaluateReopenGap(
+        nowMs: postCloseMs,
+        lastStoredSpotBarMs: bar1445Ms,
+        lastActiveMs: bar1445Ms,
+      );
+      expect(postCloseGap.shouldFetch, isTrue);
+      expect(postCloseGap.gapMinutes, equals(45));
+
+      // 5. Weekend (Sunday) with recent Friday data (<24h) -> skip redundant fetch
+      final satMorningMs = DateTime.utc(2026, 12, 19, 4, 0).millisecondsSinceEpoch; // Sat 09:30 IST
+      final friCloseMs = DateTime.utc(2026, 12, 18, 10, 0).millisecondsSinceEpoch; // Fri 15:30 IST (18h ago)
+      final weekendSkip = ReopenGapCatchUpEngine.evaluateReopenGap(
+        nowMs: satMorningMs,
+        lastStoredSpotBarMs: friCloseMs,
+      );
+      expect(weekendSkip.shouldFetch, isFalse);
     });
   });
 }

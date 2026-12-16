@@ -13,6 +13,7 @@ import 'option_candle_geometry_engine.dart';
 import 'option_vwap_ema_engine.dart';
 import 'pattern_scorecard_engine.dart';
 import 'pre_spike_institutional_engine.dart';
+import 'reopen_gap_catchup_engine.dart';
 import 'sadhu_ml_engine.dart';
 
 class PreSpikeCalibrationParams {
@@ -301,6 +302,23 @@ class AutoQuantLifecycleEngine {
       // 3. Auto-purge expired expiry option bars on morning open
       await _purgeExpiredIfNeeded();
 
+      // 4. Step 23: Attach AppLifecycleState resume observer & cold-reopen gap detector
+      await ReopenGapCatchUpEngine.instance.initializeOnStartup(
+        onSyncDone: (spotAdded, optAdded, gapMins) async {
+          status = AutoLifecycleStatus(
+            lastExpiryPurgeDate: status.lastExpiryPurgeDate,
+            expiredBarsPurged: status.expiredBarsPurged,
+            postMlBarsPruned: status.postMlBarsPruned,
+            lastAutoSyncNote: (spotAdded + optAdded) > 0
+                ? 'Reopen ${gapMins}m gap synced (+$spotAdded spot, +$optAdded opt)'
+                : 'Reopen ${gapMins}m gap checked (up-to-date)',
+            lastAutoRecalMs: status.lastAutoRecalMs,
+            autoFetchRunning: false,
+          );
+          versionNotifier.value++;
+        },
+      );
+
       versionNotifier.value++;
     } catch (_err, _st) {
       AppErrorLogger.record('auto_quant_lifecycle', _err, _st);
@@ -584,6 +602,13 @@ class AutoQuantLifecycleEngine {
   }) async {
     await persistLiveRadarEvents(index);
     await _purgeExpiredIfNeeded();
+
+    // Step 23: Immediately auto-fill any missed reopen / resume / Doze time gap (>=2m)
+    unawaited(ReopenGapCatchUpEngine.instance.onLiveTick(
+      index: index,
+      spot: spot,
+      expiryIso: expiryIso,
+    ));
 
     final nowMs = DateTime.now().millisecondsSinceEpoch;
 
