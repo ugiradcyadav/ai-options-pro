@@ -13,16 +13,26 @@ enum OrderTriggerOrigin {
   backgroundLoop,
 }
 
+enum BrokerOrderPurpose {
+  newEntry,
+  protectiveSl,
+  modifySl,
+  cancelSl,
+  partialTpExit,
+  fullBracketExit,
+}
+
 class ManualTradeAuthorization {
   final String tokenId;
   final String contractId;
   final String tradingSymbol;
   final String side; // 'BUY' | 'SELL'
   final int quantity;
+  int remainingQuantity;
   final double price;
   final int confirmedAtMs;
 
-  const ManualTradeAuthorization({
+  ManualTradeAuthorization({
     required this.tokenId,
     required this.contractId,
     required this.tradingSymbol,
@@ -30,10 +40,26 @@ class ManualTradeAuthorization {
     required this.quantity,
     required this.price,
     required this.confirmedAtMs,
-  });
+  }) : remainingQuantity = quantity;
 
   bool isFreshAt(int nowMs) =>
-      confirmedAtMs > 0 && (nowMs - confirmedAtMs) >= 0 && (nowMs - confirmedAtMs) <= 15000;
+      confirmedAtMs > 0 &&
+      (nowMs - confirmedAtMs) >= 0 &&
+      (nowMs - confirmedAtMs) <= 15000;
+}
+
+class AuthorizedLiveBracketGrant {
+  final String bracketId;
+  final String symbolToken;
+  final int maxQty;
+  final int grantedAtMs;
+
+  const AuthorizedLiveBracketGrant({
+    required this.bracketId,
+    required this.symbolToken,
+    required this.maxQty,
+    required this.grantedAtMs,
+  });
 }
 
 class ExecutionAuditEntry {
@@ -81,12 +107,15 @@ class ExecutionAuditEntry {
       );
 }
 
-/// Hard-Locked Manual-Only Live Execution Guard (Step 21):
-/// - Enables Live Execution on Angel One SmartAPI (`isLiveExecutionEnabled = true` by default)
-/// - Enforces strict Manual-Only discipline (`manualOnlyMode = true`):
-///   ZERO automated signals, ML bots, Kronos triggers or background loops can punch a live order.
-/// - Requires a fresh (<15s) explicit user confirmation token (`issueUserConfirmationToken`) before
-///   `AngelSmartApiEngine` will transmit any live order to the exchange.
+/// Hard-Locked Non-Bypassable Manual-Only Live Execution Guard (Pass 1 Hardened):
+/// 1. `manualOnlyMode` is compile-time immutable (`true`) — no code path can disable it.
+/// 2. Every `AngelSmartApiEngine.placeBrokerOrder()` NEW ENTRY call MUST present a fresh (<15s)
+///    manual confirmation token issued ONLY from the user's explicit confirmation dialog tap.
+///    Supports NSE freeze-limit slicing by decrementing `remainingQuantity` per slice and
+///    destroying the token the moment approved quantity is consumed or expires.
+/// 3. Every protective broker lifecycle call (physical SL, SL modify/trail, SL cancel, partial TP,
+///    manual/auto bracket exit) MUST present a registered `authorizedBracketId` originating from
+///    an approved manual live entry (or hydrated open live position).
 class ManualLiveExecutionGuard {
   static final ManualLiveExecutionGuard instance = ManualLiveExecutionGuard._();
   ManualLiveExecutionGuard._();
@@ -98,8 +127,8 @@ class ManualLiveExecutionGuard {
   /// Live Execution enabled by default, strictly restricted to manual user-tapped orders.
   bool isLiveExecutionEnabled = true;
 
-  /// Hard lock preventing any automated/bot order punching.
-  bool manualOnlyMode = true;
+  /// Compile-time immutable hard lock preventing any automated/bot order punching.
+  bool get manualOnlyMode => true;
 
   /// Auto-places physical Stop-Loss on broker server after manual live entry fills.
   bool autoAttachBrokerSl = true;
@@ -108,6 +137,7 @@ class ManualLiveExecutionGuard {
   int manualLiveOrdersCount = 0;
 
   final Map<String, ManualTradeAuthorization> _activeTokens = {};
+  final Map<String, AuthorizedLiveBracketGrant> _authorizedBrackets = {};
   final List<ExecutionAuditEntry> _auditLog = [];
   bool _hydrated = false;
 
@@ -148,8 +178,6 @@ class ManualLiveExecutionGuard {
           }
         }
       }
-      // Always enforce manual-only lock on startup so no background bot can ever auto-punch
-      manualOnlyMode = true;
       versionNotifier.value++;
     } catch (_err, _st) {
       AppErrorLogger.record('manual_live_guard', _err, _st);
@@ -178,7 +206,6 @@ class ManualLiveExecutionGuard {
 
   void setLiveExecutionEnabled(bool enabled) {
     isLiveExecutionEnabled = enabled;
-    manualOnlyMode = true; // Never unlock automated punching
     versionNotifier.value++;
     unawaited(_persistState());
   }
@@ -199,7 +226,7 @@ class ManualLiveExecutionGuard {
     int? nowMs,
   }) {
     final ts = nowMs ?? DateTime.now().millisecondsSinceEpoch;
-    final id = 'MAN_${ts}_${contractId}_${quantity}';
+    final id = 'MAN_${ts}_${contractId}_${quantity}_${_activeTokens.length}';
     final auth = ManualTradeAuthorization(
       tokenId: id,
       contractId: contractId,
@@ -210,12 +237,237 @@ class ManualLiveExecutionGuard {
       confirmedAtMs: ts,
     );
     _activeTokens[id] = auth;
-    // Prune expired tokens
     _activeTokens.removeWhere((_, v) => !v.isFreshAt(ts));
     return auth;
   }
 
-  /// Validates whether an order request is allowed to execute on Angel One Live.
+  /// Pre-flight non-consuming check used before starting an order slice loop.
+  ({bool allowed, String reason}) peekEntryToken({
+    required String? manualTokenId,
+    required String symbolToken,
+    required String side,
+    required int totalQuantity,
+    int? nowMs,
+  }) {
+    final ts = nowMs ?? DateTime.now().millisecondsSinceEpoch;
+    if (!isLiveExecutionEnabled) {
+      return (
+        allowed: false,
+        reason: 'Live execution disabled (Paper Mode is active).',
+      );
+    }
+    if (manualTokenId == null || manualTokenId.isEmpty) {
+      return (
+        allowed: false,
+        reason: 'BLOCKED_AUTO_PUNCH: Missing explicit manual confirmation token.',
+      );
+    }
+    final tok = _activeTokens[manualTokenId];
+    if (tok == null || !tok.isFreshAt(ts)) {
+      _activeTokens.remove(manualTokenId);
+      return (
+        allowed: false,
+        reason: 'BLOCKED_AUTO_PUNCH: Manual confirmation token expired (>15s).',
+      );
+    }
+    if (tok.contractId != symbolToken ||
+        tok.side != side.toUpperCase() ||
+        totalQuantity <= 0 ||
+        totalQuantity > tok.remainingQuantity) {
+      return (
+        allowed: false,
+        reason: 'BLOCKED_AUTO_PUNCH: Order parameters mismatch confirmed manual dialog.',
+      );
+    }
+    return (allowed: true, reason: 'AUTHORIZED_PREFLIGHT');
+  }
+
+  /// Hard HTTP-boundary gate for `AngelSmartApiEngine.placeBrokerOrder()` (newEntry).
+  /// Consumes `sliceQuantity` from the approved manual confirmation token (supports freeze-limit slicing).
+  ({bool allowed, String reason}) consumeEntrySliceToken({
+    required String? manualTokenId,
+    required String symbolToken,
+    required String side,
+    required int sliceQuantity,
+    int? nowMs,
+  }) {
+    final ts = nowMs ?? DateTime.now().millisecondsSinceEpoch;
+    if (!isLiveExecutionEnabled) {
+      return (
+        allowed: false,
+        reason: 'BLOCKED: Live execution disabled (Paper Mode).',
+      );
+    }
+    if (manualTokenId == null || manualTokenId.isEmpty) {
+      blockedAutoPunchCount++;
+      _appendAudit(ExecutionAuditEntry(
+        timestampMs: ts,
+        status: 'BLOCKED_AUTO_PUNCH',
+        symbol: symbolToken,
+        side: side,
+        quantity: sliceQuantity,
+        price: 0.0,
+        orderId: 'BLOCKED_ENGINE',
+        note: 'Direct placeBrokerOrder blocked — missing manual confirmation token',
+      ));
+      return (
+        allowed: false,
+        reason: 'BLOCKED_AUTO_PUNCH: AngelSmartApiEngine requires manual user confirmation.',
+      );
+    }
+    final tok = _activeTokens[manualTokenId];
+    if (tok == null || !tok.isFreshAt(ts)) {
+      _activeTokens.remove(manualTokenId);
+      blockedAutoPunchCount++;
+      _appendAudit(ExecutionAuditEntry(
+        timestampMs: ts,
+        status: 'BLOCKED_AUTO_PUNCH',
+        symbol: symbolToken,
+        side: side,
+        quantity: sliceQuantity,
+        price: 0.0,
+        orderId: 'BLOCKED_EXPIRED',
+        note: 'Expired or invalid manual confirmation token rejected',
+      ));
+      return (
+        allowed: false,
+        reason: 'BLOCKED_AUTO_PUNCH: Invalid or expired manual confirmation token.',
+      );
+    }
+    if (tok.contractId != symbolToken ||
+        tok.side != side.toUpperCase() ||
+        sliceQuantity <= 0 ||
+        sliceQuantity > tok.remainingQuantity) {
+      blockedAutoPunchCount++;
+      _appendAudit(ExecutionAuditEntry(
+        timestampMs: ts,
+        status: 'BLOCKED_AUTO_PUNCH',
+        symbol: symbolToken,
+        side: side,
+        quantity: sliceQuantity,
+        price: 0.0,
+        orderId: 'BLOCKED_MISMATCH',
+        note: 'Order slice exceeded or mismatched confirmed manual parameters',
+      ));
+      return (
+        allowed: false,
+        reason: 'BLOCKED_AUTO_PUNCH: Slice parameters mismatch confirmed manual dialog.',
+      );
+    }
+
+    tok.remainingQuantity -= sliceQuantity;
+    if (tok.remainingQuantity <= 0) {
+      _activeTokens.remove(manualTokenId);
+    }
+    return (allowed: true, reason: 'AUTHORIZED_MANUAL_SLICE');
+  }
+
+  /// Registers an active live bracket so its protective SL, trailing SL modifications,
+  /// partial TP exits, and bracket square-off are authorized strictly up to `maxQty`.
+  void registerAuthorizedLiveBracket({
+    required String bracketId,
+    required String symbolToken,
+    required int maxQty,
+    int? nowMs,
+  }) {
+    if (bracketId.isEmpty || symbolToken.isEmpty || maxQty <= 0) return;
+    _authorizedBrackets[bracketId] = AuthorizedLiveBracketGrant(
+      bracketId: bracketId,
+      symbolToken: symbolToken,
+      maxQty: maxQty,
+      grantedAtMs: nowMs ?? DateTime.now().millisecondsSinceEpoch,
+    );
+  }
+
+  /// Revokes broker lifecycle permissions once a live bracket is fully closed.
+  void revokeAuthorizedLiveBracket(String bracketId) {
+    _authorizedBrackets.remove(bracketId);
+  }
+
+  /// Hard HTTP-boundary gate for broker protective/lifecycle operations
+  /// (`protectiveSl`, `modifySl`, `cancelSl`, `partialTpExit`, `fullBracketExit`).
+  ({bool allowed, String reason}) authorizeBrokerLifecycleAction({
+    required BrokerOrderPurpose purpose,
+    required String? authorizedBracketId,
+    required String symbolToken,
+    required int quantity,
+    String? orderId,
+    int? nowMs,
+  }) {
+    final ts = nowMs ?? DateTime.now().millisecondsSinceEpoch;
+    if (purpose == BrokerOrderPurpose.newEntry) {
+      return (
+        allowed: false,
+        reason: 'BLOCKED_AUTO_PUNCH: New entries must pass consumeEntrySliceToken.',
+      );
+    }
+    if (authorizedBracketId == null || authorizedBracketId.isEmpty) {
+      blockedAutoPunchCount++;
+      _appendAudit(ExecutionAuditEntry(
+        timestampMs: ts,
+        status: 'BLOCKED_AUTO_PUNCH',
+        symbol: symbolToken.isNotEmpty ? symbolToken : (orderId ?? 'UNKNOWN'),
+        side: purpose.name.toUpperCase(),
+        quantity: quantity,
+        price: 0.0,
+        orderId: orderId ?? 'BLOCKED_LIFECYCLE',
+        note: 'Unlinked broker ${purpose.name} blocked (missing authorizedBracketId)',
+      ));
+      return (
+        allowed: false,
+        reason: 'BLOCKED_AUTO_PUNCH: Broker ${purpose.name} requires an authorized manual bracket.',
+      );
+    }
+
+    final grant = _authorizedBrackets[authorizedBracketId];
+    if (grant == null) {
+      blockedAutoPunchCount++;
+      _appendAudit(ExecutionAuditEntry(
+        timestampMs: ts,
+        status: 'BLOCKED_AUTO_PUNCH',
+        symbol: symbolToken.isNotEmpty ? symbolToken : authorizedBracketId,
+        side: purpose.name.toUpperCase(),
+        quantity: quantity,
+        price: 0.0,
+        orderId: orderId ?? 'BLOCKED_UNREGISTERED',
+        note: 'Broker ${purpose.name} blocked — bracket $authorizedBracketId not authorized',
+      ));
+      return (
+        allowed: false,
+        reason: 'BLOCKED_AUTO_PUNCH: Unregistered live bracket ($authorizedBracketId).',
+      );
+    }
+
+    final requiresQtyAndToken = purpose == BrokerOrderPurpose.protectiveSl ||
+        purpose == BrokerOrderPurpose.partialTpExit ||
+        purpose == BrokerOrderPurpose.fullBracketExit;
+
+    if (requiresQtyAndToken) {
+      if (symbolToken != grant.symbolToken ||
+          quantity <= 0 ||
+          quantity > grant.maxQty) {
+        blockedAutoPunchCount++;
+        _appendAudit(ExecutionAuditEntry(
+          timestampMs: ts,
+          status: 'BLOCKED_AUTO_PUNCH',
+          symbol: symbolToken,
+          side: purpose.name.toUpperCase(),
+          quantity: quantity,
+          price: 0.0,
+          orderId: 'BLOCKED_QTY_MISMATCH',
+          note: 'Broker ${purpose.name} qty/token mismatch vs bracket ${grant.bracketId}',
+        ));
+        return (
+          allowed: false,
+          reason: 'BLOCKED_AUTO_PUNCH: Broker ${purpose.name} exceeds authorized bracket qty or mismatched token.',
+        );
+      }
+    }
+
+    return (allowed: true, reason: 'AUTHORIZED_BRACKET_${purpose.name.toUpperCase()}');
+  }
+
+  /// Validates whether an order request is allowed to execute on Angel One Live (legacy + test API).
   ({bool allowed, String reason}) evaluateOrderPermission({
     required OrderTriggerOrigin origin,
     required String contractId,
@@ -227,8 +479,6 @@ class ManualLiveExecutionGuard {
     int? nowMs,
   }) {
     final ts = nowMs ?? DateTime.now().millisecondsSinceEpoch;
-
-    // 1. Block ANY non-manual origin immediately
     if (origin != OrderTriggerOrigin.userManualTap) {
       blockedAutoPunchCount++;
       _appendAudit(ExecutionAuditEntry(
@@ -246,85 +496,35 @@ class ManualLiveExecutionGuard {
         reason: 'BLOCKED: Automated order (${origin.name}) rejected. Manual trades only.',
       );
     }
-
-    // 2. Must be in Live Execution mode
-    if (!isLiveExecutionEnabled) {
-      return (
-        allowed: false,
-        reason: 'Paper Mode is active — switch to Live Manual Mode to send real orders.',
-      );
-    }
-
-    // 3. Verify fresh explicit user confirmation token (< 15 seconds old)
-    if (manualTokenId == null || manualTokenId.isEmpty) {
-      return (
-        allowed: false,
-        reason: 'Missing explicit user confirmation dialog token.',
-      );
-    }
-    final tok = _activeTokens[manualTokenId];
-    if (tok == null || !tok.isFreshAt(ts)) {
-      _activeTokens.remove(manualTokenId);
-      return (
-        allowed: false,
-        reason: 'Confirmation token expired (>15s). Tap BUY/SELL again to confirm.',
-      );
-    }
-    if (tok.contractId != contractId ||
-        tok.quantity != quantity ||
-        tok.side != side.toUpperCase()) {
-      return (
-        allowed: false,
-        reason: 'Order parameters mismatch confirmed manual dialog.',
-      );
-    }
-
-    // Single-use token: consume immediately so it can never be replayed
-    _activeTokens.remove(manualTokenId);
-    return (allowed: true, reason: 'AUTHORIZED_MANUAL_LIVE');
+    return consumeEntrySliceToken(
+      manualTokenId: manualTokenId,
+      symbolToken: contractId,
+      side: side,
+      sliceQuantity: quantity,
+      nowMs: ts,
+    );
   }
 
-  /// Low-level AngelSmartApiEngine gate: blocks any direct HTTP placeOrder call lacking a valid manual token.
+  /// Backward-compatible alias for raw engine checks.
   ({bool allowed, String reason}) consumeRawEngineToken({
     required String? manualTokenId,
     required String symbolToken,
     required int quantity,
+    String side = 'BUY',
     int? nowMs,
   }) {
-    if (!isLiveExecutionEnabled) {
-      return (allowed: false, reason: 'Live execution disabled (Paper Mode)');
-    }
-    if (!manualOnlyMode) {
-      return (allowed: true, reason: 'OK');
-    }
-    final ts = nowMs ?? DateTime.now().millisecondsSinceEpoch;
-    if (manualTokenId == null || manualTokenId.isEmpty) {
-      blockedAutoPunchCount++;
-      _appendAudit(ExecutionAuditEntry(
-        timestampMs: ts,
-        status: 'BLOCKED_AUTO_PUNCH',
-        symbol: symbolToken,
-        side: 'AUTO',
-        quantity: quantity,
-        price: 0.0,
-        orderId: 'BLOCKED_ENGINE',
-        note: 'Direct engine auto-order blocked (no manual confirmation token)',
-      ));
-      return (
-        allowed: false,
-        reason: 'BLOCKED_AUTO_PUNCH: AngelSmartApiEngine requires manual user confirmation.',
-      );
-    }
-    final tok = _activeTokens[manualTokenId];
-    if (tok == null || !tok.isFreshAt(ts) || tok.quantity != quantity) {
-      _activeTokens.remove(manualTokenId);
-      return (
-        allowed: false,
-        reason: 'Invalid or expired manual confirmation token.',
-      );
-    }
-    _activeTokens.remove(manualTokenId);
-    return (allowed: true, reason: 'VERIFIED');
+    return consumeEntrySliceToken(
+      manualTokenId: manualTokenId,
+      symbolToken: symbolToken,
+      side: side,
+      sliceQuantity: quantity,
+      nowMs: nowMs,
+    );
+  }
+
+  void clearForTest() {
+    _activeTokens.clear();
+    _authorizedBrackets.clear();
   }
 
   void recordManualOrderOutcome({

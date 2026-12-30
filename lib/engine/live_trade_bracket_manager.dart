@@ -1,3 +1,4 @@
+import 'manual_live_execution_guard.dart';
 import 'dart:async';
 import 'dart:math' as math;
 import 'package:flutter/foundation.dart';
@@ -172,6 +173,13 @@ class LiveTradeBracketManager {
 
   @visibleForTesting
   void registerBracketForTest(ManagedBracketTrade b) {
+    if (b.mode == 'LIVE') {
+      ManualLiveExecutionGuard.instance.registerAuthorizedLiveBracket(
+        bracketId: b.id,
+        symbolToken: b.symbolToken,
+        maxQty: b.quantity,
+      );
+    }
     _brackets.insert(0, b);
     versionNotifier.value++;
   }
@@ -406,7 +414,9 @@ class LiveTradeBracketManager {
         quantity: sQty,
         price: slLimit,
         triggerPrice: nextSl,
-      );
+      
+          authorizedBracketId: b.id,
+        );
     }
   }
 
@@ -437,7 +447,9 @@ class LiveTradeBracketManager {
         quantity: newSlices.first,
         price: slLimit,
         triggerPrice: nextSl,
-      );
+      
+          authorizedBracketId: b.id,
+        );
       if (res['ok'] == true) {
         b.slOrderQtyById[sid] = newSlices.first;
         return;
@@ -446,7 +458,7 @@ class LiveTradeBracketManager {
     // Multi-slice or modify failed: cancel old SL orders & re-place exact remaining qty slices
     for (final sid in b.slOrderIds.toList()) {
       await AngelSmartApiEngine.instance
-          .cancelBrokerOrder(orderId: sid, variety: 'STOPLOSS');
+          .cancelBrokerOrder(orderId: sid, variety: 'STOPLOSS', authorizedBracketId: b.id);
     }
     b.slOrderIds.clear();
     b.slOrderQtyById.clear();
@@ -463,7 +475,10 @@ class LiveTradeBracketManager {
         productType: 'INTRADAY',
         price: slLimit,
         triggerPrice: nextSl,
-      );
+      
+          purpose: BrokerOrderPurpose.protectiveSl,
+          authorizedBracketId: b.id,
+        );
       if (slResp['ok'] == true) {
         final sid = (slResp['orderId'] ?? '').toString();
         if (sid.isNotEmpty) {
@@ -514,7 +529,10 @@ class LiveTradeBracketManager {
             orderType: 'MARKET',
             variety: 'NORMAL',
             productType: 'INTRADAY',
-          );
+          
+          purpose: BrokerOrderPurpose.partialTpExit,
+          authorizedBracketId: b.id,
+        );
         }
       }
 
@@ -744,6 +762,7 @@ class LiveTradeBracketManager {
     double? deltaAtEntry,
     double liveSpreadPts = 0.0,
     bool bypassGuardrails = false,
+      String? manualConfirmationToken,
   }) async {
     if (symbolToken.isEmpty || lots <= 0 || lotSize <= 0 || ltp <= 0) {
       return const QuickPunchResult(
@@ -795,7 +814,20 @@ class LiveTradeBracketManager {
     int executedQty = qty;
     String statusNote = mode == 'LIVE' ? 'LIVE ACTIVE' : 'PAPER ACTIVE';
 
+    final String _liveAuthBracketId = 'BRK_${nowMs}_$symbolToken';
     if (mode == 'LIVE') {
+      final _preCheck = ManualLiveExecutionGuard.instance.peekEntryToken(
+        manualTokenId: manualConfirmationToken,
+        symbolToken: symbolToken,
+        side: side,
+        totalQuantity: qty,
+      );
+      if (!_preCheck.allowed) {
+        return QuickPunchResult(
+          success: false,
+          message: _preCheck.reason,
+        );
+      }
       final entrySlices = BrokerExecutionSafety.sliceQuantityByFreezeLimit(
         totalQty: qty,
         lotSize: lotSize,
@@ -814,6 +846,9 @@ class LiveTradeBracketManager {
           variety: 'NORMAL',
           productType: 'INTRADAY',
           price: orderType == 'LIMIT' ? execPrice : 0.0,
+        
+          purpose: BrokerOrderPurpose.protectiveSl,
+          authorizedBracketId: b.id,
         );
         if (entryResp['ok'] != true) {
           rejectMsg = (entryResp['message'] ?? 'Angel order rejected').toString();
@@ -832,6 +867,21 @@ class LiveTradeBracketManager {
       }
       executedQty = filledTotal;
       entryOrderId = entryOrderIds.first;
+      ManualLiveExecutionGuard.instance.registerAuthorizedLiveBracket(
+        bracketId: _liveAuthBracketId,
+        symbolToken: symbolToken,
+        maxQty: executedQty,
+      );
+      ManualLiveExecutionGuard.instance.recordManualOrderOutcome(
+        isLive: true,
+        success: true,
+        symbol: sym,
+        side: side,
+        quantity: executedQty,
+        price: execPrice,
+        orderId: entryOrderId,
+        note: 'Manual live entry filled (Bracket $_liveAuthBracketId)',
+      );
 
       if (slSnapped > 0) {
         final exitSide = side == 'BUY' ? 'SELL' : 'BUY';
@@ -857,7 +907,10 @@ class LiveTradeBracketManager {
             productType: 'INTRADAY',
             price: slLimit,
             triggerPrice: slSnapped,
-          );
+          
+          purpose: BrokerOrderPurpose.protectiveSl,
+          authorizedBracketId: b.id,
+        );
           if (slResp['ok'] == true) {
             final sid = (slResp['orderId'] ?? '').toString();
             if (sid.isNotEmpty) {
@@ -880,7 +933,7 @@ class LiveTradeBracketManager {
     }
 
     final bracket = ManagedBracketTrade(
-      id: 'BRK_$nowMs',
+      id: _liveAuthBracketId,
       mode: mode,
       indexName: index.label,
       expiry: expiry,
@@ -1122,7 +1175,7 @@ class LiveTradeBracketManager {
           for (final sid in b.slOrderIds) {
             if (sid.isEmpty) continue;
             await AngelSmartApiEngine.instance
-                .cancelBrokerOrder(orderId: sid, variety: 'STOPLOSS');
+                .cancelBrokerOrder(orderId: sid, variety: 'STOPLOSS', authorizedBracketId: b.id);
           }
         }
         if (!skipBrokerExitOrder && b.remainingQuantity > 0) {
@@ -1141,11 +1194,15 @@ class LiveTradeBracketManager {
               orderType: 'MARKET',
               variety: 'NORMAL',
               productType: 'INTRADAY',
-            );
+            
+          purpose: BrokerOrderPurpose.fullBracketExit,
+          authorizedBracketId: b.id,
+        );
           }
         }
       }
       b.isClosed = true;
+    ManualLiveExecutionGuard.instance.revokeAuthorizedLiveBracket(b.id);
       b.statusNote = reason;
       final _closedPnl = ((b.side == 'BUY' ? (exitPrice - b.entryPrice) : (b.entryPrice - exitPrice)) * b.remainingQuantity) + b.realizedPartialPnlInr;
       BehavioralGuardrailsEngine.instance.recordTradeClosed(

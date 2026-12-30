@@ -248,6 +248,20 @@ class _QuickTradeSheetState extends State<_QuickTradeSheet> {
       _statusIsError = false;
     });
 
+    String? _manualConfToken;
+    if ((_mode) == 'LIVE') {
+      if (!ManualLiveExecutionGuard.instance.isLiveExecutionEnabled) {
+        return;
+      }
+      final _auth = ManualLiveExecutionGuard.instance.issueUserConfirmationToken(
+        contractId: _token,
+        tradingSymbol: _symbol,
+        side: _side,
+        quantity: ((_lots) * (_liveRow.lotSize)),
+        price: ltp,
+      );
+      _manualConfToken = _auth.tokenId;
+    }
     final res = await LiveTradeBracketManager.instance.punchTrade(
       index: widget.index,
       expiry: widget.expiryIso,
@@ -279,6 +293,8 @@ class _QuickTradeSheetState extends State<_QuickTradeSheet> {
               ((widget.isCall ? _liveRow.ceBid : _liveRow.peBid) ?? 0.0))
           .clamp(0.0, 50.0)
           .toDouble(),
+    
+      manualConfirmationToken: _manualConfToken,
     );
 
     if (!mounted) return;

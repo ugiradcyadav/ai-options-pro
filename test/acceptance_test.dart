@@ -3262,4 +3262,127 @@ void main() {
       expect(weekendSkip.shouldFetch, isFalse);
     });
   });
+
+  group('Pass 1 Hardening: Zero-Bypass Manual Broker Gateway (placeBrokerOrder/modify/cancel)', () {
+    test('Direct AngelSmartApiEngine.placeBrokerOrder without manual token is HARD-BLOCKED before network', () async {
+      final guard = ManualLiveExecutionGuard.instance;
+      guard.clearForTest();
+      guard.setLiveExecutionEnabled(true);
+      expect(guard.manualOnlyMode, isTrue);
+
+      final res = await AngelSmartApiEngine.instance.placeBrokerOrder(
+        tradingSymbol: 'NIFTY26D3125900CE',
+        symbolToken: '45001',
+        exchange: 'NFO',
+        transactionType: 'BUY',
+        quantity: 75,
+      );
+      expect(res['ok'], isFalse);
+      expect((res['message'] ?? '').toString(), contains('BLOCKED_AUTO_PUNCH'));
+
+      // Unregistered protective SL / bracket exit also blocked
+      final fakeSl = await AngelSmartApiEngine.instance.placeBrokerOrder(
+        tradingSymbol: 'NIFTY26D3125900CE',
+        symbolToken: '45001',
+        exchange: 'NFO',
+        transactionType: 'SELL',
+        quantity: 75,
+        orderType: 'STOPLOSS_LIMIT',
+        variety: 'STOPLOSS',
+        purpose: BrokerOrderPurpose.protectiveSl,
+        authorizedBracketId: 'UNREGISTERED_BRK',
+      );
+      expect(fakeSl['ok'], isFalse);
+      expect((fakeSl['message'] ?? '').toString(), contains('BLOCKED_AUTO_PUNCH'));
+
+      // Unregistered cancelBrokerOrder is also blocked
+      final fakeCancel = await AngelSmartApiEngine.instance.cancelBrokerOrder(
+        orderId: 'ORD999',
+        authorizedBracketId: 'UNREGISTERED_BRK',
+      );
+      expect(fakeCancel, isFalse);
+    });
+
+    test('Freeze-limit slicing consumes exact confirmed quantity and rejects excess or replay', () {
+      final guard = ManualLiveExecutionGuard.instance;
+      guard.clearForTest();
+      guard.setLiveExecutionEnabled(true);
+      final t0 = DateTime.utc(2026, 12, 30, 5, 0).millisecondsSinceEpoch;
+
+      final tok = guard.issueUserConfirmationToken(
+        contractId: '45001',
+        tradingSymbol: 'NIFTY26D3125900CE',
+        side: 'BUY',
+        quantity: 1800,
+        price: 110.0,
+        nowMs: t0,
+      );
+
+      // Slice 1: 900 -> allowed (900 remaining)
+      final s1 = guard.consumeEntrySliceToken(
+        manualTokenId: tok.tokenId,
+        symbolToken: '45001',
+        side: 'BUY',
+        sliceQuantity: 900,
+        nowMs: t0 + 1000,
+      );
+      expect(s1.allowed, isTrue);
+
+      // Slice 2: 900 -> allowed (0 remaining, token auto-destroyed)
+      final s2 = guard.consumeEntrySliceToken(
+        manualTokenId: tok.tokenId,
+        symbolToken: '45001',
+        side: 'BUY',
+        sliceQuantity: 900,
+        nowMs: t0 + 1500,
+      );
+      expect(s2.allowed, isTrue);
+
+      // Extra slice 3 -> BLOCKED!
+      final s3 = guard.consumeEntrySliceToken(
+        manualTokenId: tok.tokenId,
+        symbolToken: '45001',
+        side: 'BUY',
+        sliceQuantity: 75,
+        nowMs: t0 + 2000,
+      );
+      expect(s3.allowed, isFalse);
+
+      // Authorized bracket lifecycle grants allow SL/exit <= maxQty and block > maxQty
+      guard.registerAuthorizedLiveBracket(
+        bracketId: 'BRK_MANUAL_1',
+        symbolToken: '45001',
+        maxQty: 1800,
+        nowMs: t0 + 2000,
+      );
+      final okSl = guard.authorizeBrokerLifecycleAction(
+        purpose: BrokerOrderPurpose.protectiveSl,
+        authorizedBracketId: 'BRK_MANUAL_1',
+        symbolToken: '45001',
+        quantity: 900,
+        nowMs: t0 + 3000,
+      );
+      expect(okSl.allowed, isTrue);
+
+      final overQty = guard.authorizeBrokerLifecycleAction(
+        purpose: BrokerOrderPurpose.fullBracketExit,
+        authorizedBracketId: 'BRK_MANUAL_1',
+        symbolToken: '45001',
+        quantity: 1875,
+        nowMs: t0 + 3000,
+      );
+      expect(overQty.allowed, isFalse);
+
+      guard.revokeAuthorizedLiveBracket('BRK_MANUAL_1');
+      final afterRevoke = guard.authorizeBrokerLifecycleAction(
+        purpose: BrokerOrderPurpose.cancelSl,
+        authorizedBracketId: 'BRK_MANUAL_1',
+        symbolToken: '45001',
+        quantity: 0,
+        orderId: 'SL1',
+        nowMs: t0 + 4000,
+      );
+      expect(afterRevoke.allowed, isFalse);
+    });
+  });
 }

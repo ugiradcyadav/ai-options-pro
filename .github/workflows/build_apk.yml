@@ -62,6 +62,8 @@ jobs:
           sed -i 's/id "com.android.application" version "[^"]*"/id "com.android.application" version "8.5.2"/g' android/settings.gradle
           sed -i 's/id "org.jetbrains.kotlin.android" version "[^"]*"/id "org.jetbrains.kotlin.android" version "1.9.24"/g' android/settings.gradle
           sed -i 's/compileSdk = .*/compileSdk = 35/; s/compileSdkVersion .*/compileSdkVersion 35/' android/app/build.gradle
+          sed -i 's/ndkVersion = .*/ndkVersion = "26.1.10909125"/; s/ndkVersion .*/ndkVersion "26.1.10909125"/' android/app/build.gradle
+          grep -q '26.1.10909125' android/app/build.gradle || sed -i '/compileSdk/a \    ndkVersion = "26.1.10909125"' android/app/build.gradle
           grep -E "distributionUrl|com.android.application|kotlin.android|compileSdk" android/gradle/wrapper/gradle-wrapper.properties android/settings.gradle android/app/build.gradle
           python3 -c "import PIL" 2>/dev/null || python3 -m pip install --quiet pillow
           python3 .github/bundle_kronos_mini.py
@@ -79,6 +81,7 @@ jobs:
       - name: Install Dependencies & Run Acceptance Tests
         run: |
           flutter pub get
+          flutter analyze --no-fatal-infos --no-fatal-warnings
           flutter test test/acceptance_test.dart
 
       - name: Rewrite mavenCentral() to Google Mirror across Android, Flutter Gradle & Plugins

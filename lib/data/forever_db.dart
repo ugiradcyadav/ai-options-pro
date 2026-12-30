@@ -75,12 +75,11 @@ class ForeverDatabase {
     }
     if (oldVersion < 3) {
       // WP-2 Migration v3: Drop and recreate synthetic bar/signal/strategy tables empty
-      await db.execute('DROP TABLE IF EXISTS one_min_bars');
-      await db.execute('DROP TABLE IF EXISTS bars_1m');
-      await db.execute('DROP TABLE IF EXISTS signals_log');
-      await db.execute('DROP TABLE IF EXISTS saved_strategies');
-
-      // Tag any existing legacy positions & trade_orders as legacy_unverified
+      // Pass 1 Hardening: Non-destructive migration — preserved existing `one_min_bars` data
+      // Pass 1 Hardening: Non-destructive migration — preserved existing `bars_1m` data
+      // Pass 1 Hardening: Non-destructive migration — preserved existing `signals_log` data
+      // Pass 1 Hardening: Non-destructive migration — preserved existing `saved_strategies` data
+// Tag any existing legacy positions & trade_orders as legacy_unverified
       try {
         await db.execute(
             'ALTER TABLE positions ADD COLUMN legacy_unverified INTEGER DEFAULT 1');
@@ -2097,6 +2096,19 @@ class ForeverDatabase {
     required String indexName,
     required String todayIstDate,
   }) async {
+    // Pass 1 Hardening: Retention floor & strict IST date guard to prevent accidental data loss
+    if (!RegExp(r'^\d{4}-\d{2}-\d{2}$').hasMatch(todayIstDate)) {
+      return (barsDeleted: 0, deltasDeleted: 0);
+    }
+    final dbCheck = await database;
+    final cntRows = await dbCheck.rawQuery(
+      "SELECT COUNT(*) AS c FROM one_min_bars WHERE index_name = ? AND option_type IN ('CE', 'PE')",
+      [indexName],
+    );
+    final totalOptBars = ((cntRows.isNotEmpty ? cntRows.first['c'] : 0) as num?)?.toInt() ?? 0;
+    if (totalOptBars < 500) {
+      return (barsDeleted: 0, deltasDeleted: 0);
+    }
     if (indexName.isEmpty || todayIstDate.trim().length < 10) {
       return (barsDeleted: 0, deltasDeleted: 0);
     }

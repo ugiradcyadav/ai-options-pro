@@ -1169,7 +1169,26 @@ class AngelSmartApiEngine {
     String productType = 'INTRADAY',
     double price = 0.0,
     double triggerPrice = 0.0,
+      BrokerOrderPurpose purpose = BrokerOrderPurpose.newEntry,
+    String? manualConfirmationToken,
+    String? authorizedBracketId,
   }) async {
+    final _execGate = purpose == BrokerOrderPurpose.newEntry
+        ? ManualLiveExecutionGuard.instance.consumeEntrySliceToken(
+            manualTokenId: manualConfirmationToken,
+            symbolToken: symbolToken,
+            side: transactionType,
+            sliceQuantity: quantity,
+          )
+        : ManualLiveExecutionGuard.instance.authorizeBrokerLifecycleAction(
+            purpose: purpose,
+            authorizedBracketId: authorizedBracketId,
+            symbolToken: symbolToken,
+            quantity: quantity,
+          );
+    if (!_execGate.allowed) {
+      return {'ok': false, 'message': _execGate.reason};
+    }
     final ok = await ensureSession();
     if (!ok || jwtToken.isEmpty) {
       return {'ok': false, 'message': 'Angel One session inactive. Login in Broker Setup.'};
@@ -1223,7 +1242,18 @@ class AngelSmartApiEngine {
     String variety = 'STOPLOSS',
     String orderType = 'STOPLOSS_LIMIT',
     String productType = 'INTRADAY',
+      String? authorizedBracketId,
   }) async {
+    final _modGate = ManualLiveExecutionGuard.instance.authorizeBrokerLifecycleAction(
+      purpose: BrokerOrderPurpose.modifySl,
+      authorizedBracketId: authorizedBracketId,
+      symbolToken: symbolToken,
+      quantity: quantity,
+      orderId: orderId,
+    );
+    if (!_modGate.allowed) {
+      return {'ok': false, 'message': _modGate.reason};
+    }
     if (orderId.isEmpty) return {'ok': false, 'message': 'Missing orderId'};
     final ok = await ensureSession();
     if (!ok || jwtToken.isEmpty) return {'ok': false, 'message': 'Session inactive'};
@@ -1262,7 +1292,18 @@ class AngelSmartApiEngine {
   Future<bool> cancelBrokerOrder({
     required String orderId,
     String variety = 'STOPLOSS',
+      String? authorizedBracketId,
   }) async {
+    final _cancelGate = ManualLiveExecutionGuard.instance.authorizeBrokerLifecycleAction(
+      purpose: BrokerOrderPurpose.cancelSl,
+      authorizedBracketId: authorizedBracketId,
+      symbolToken: '',
+      quantity: 0,
+      orderId: orderId,
+    );
+    if (!_cancelGate.allowed) {
+      return false;
+    }
     if (orderId.isEmpty) return false;
     final ok = await ensureSession();
     if (!ok || jwtToken.isEmpty) return false;
