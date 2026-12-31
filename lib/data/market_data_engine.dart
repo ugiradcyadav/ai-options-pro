@@ -1,3 +1,4 @@
+import 'package:flutter/foundation.dart';
 import 'package:ai_options_pro/core/app_error_logger.dart';
 import 'dart:async';
 import 'dart:convert';
@@ -548,7 +549,7 @@ class MarketDataEngine implements MarketDataProvider {
             key: tick.token,
             minuteBucketMs: mb,
             price: tick.ltp,
-            cumulativeVol: tick.volume,
+            cumulativeVol: tick.volume ?? 0,
             oi: oiLots ?? (target.isCall ? cur.ceOi : cur.peOi),
           );
         }
