@@ -1,3 +1,4 @@
+import '../../core/app_error_logger.dart';
 import 'dart:async';
 import 'dart:math' as math;
 import 'package:flutter/material.dart';
@@ -224,6 +225,7 @@ class _IndexSpotChartBodyState extends State<_IndexSpotChartBody> {
       }
       return count;
     } catch (_err, _st) {
+      AppErrorLogger.record('index_spot_chart', _err, _st);
       return 0;
     }
   }

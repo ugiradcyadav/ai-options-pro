@@ -42,12 +42,14 @@ jobs:
       - name: Generate Android Platform Wrapper & Sadhu AI Security + Branding + Icon
         run: |
           cp pubspec.yaml pubspec.yaml.bak
+          [ -f analysis_options.yaml ] && cp analysis_options.yaml analysis_options.yaml.bak || true
           cp -r lib lib_bak
           cp -r test test_bak
           cp -r assets assets_bak
           rm -rf android
           flutter create --platforms=android --project-name ai_options_pro --org com.sadhuai.trading .
           cp pubspec.yaml.bak pubspec.yaml
+          [ -f analysis_options.yaml.bak ] && mv analysis_options.yaml.bak analysis_options.yaml || true
           cp -r lib_bak/* lib/
           rm -rf test && mv test_bak test
           rm -rf assets && mv assets_bak assets
@@ -81,7 +83,7 @@ jobs:
       - name: Install Dependencies & Run Acceptance Tests
         run: |
           flutter pub get
-          flutter analyze --no-fatal-infos --no-fatal-warnings
+          flutter analyze --no-fatal-infos
           flutter test test/acceptance_test.dart
 
       - name: Rewrite mavenCentral() to Google Mirror across Android, Flutter Gradle & Plugins

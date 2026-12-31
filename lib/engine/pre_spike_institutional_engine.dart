@@ -1,7 +1,6 @@
 import 'dart:async';
 import 'dart:math' as math;
 import 'package:flutter/foundation.dart';
-import '../core/app_error_logger.dart';
 import '../data/forever_db.dart';
 import '../data/option_chain_recorder.dart';
 import 'option_vwap_ema_engine.dart';

@@ -1,6 +1,5 @@
 import 'dart:async';
 import 'dart:convert';
-import 'dart:math' as math;
 import 'package:flutter/foundation.dart';
 import '../core/app_error_logger.dart';
 import '../core/models.dart';
@@ -11,7 +10,6 @@ import 'ai_recalibration_engine.dart';
 import 'kronos_mini_engine.dart';
 import 'option_candle_geometry_engine.dart';
 import 'option_vwap_ema_engine.dart';
-import 'pattern_scorecard_engine.dart';
 import 'pre_spike_institutional_engine.dart';
 import 'reopen_gap_catchup_engine.dart';
 import 'sadhu_ml_engine.dart';

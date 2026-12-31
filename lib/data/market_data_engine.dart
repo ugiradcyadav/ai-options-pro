@@ -101,6 +101,12 @@ class MarketDataEngine implements MarketDataProvider {
   int _lastBarFlushMs = 0;
 
   bool isConnected = false;
+  bool isInstrumentMasterReady = false;
+  bool isInitialChainReady = false;
+  bool isBootstrapComplete = false;
+  final ValueNotifier<bool> bootstrapReadyNotifier = ValueNotifier<bool>(false);
+  bool get isFeedFullyReady =>
+      isBootstrapComplete && isInstrumentMasterReady && isConnected;
   int lastSyncTimestampMs = 0;
   double dataDelaySec = 0.0;
   int missingDataCount = 0;
@@ -308,13 +314,19 @@ class MarketDataEngine implements MarketDataProvider {
       _credentials = null;
     }
 
-    unawaited(_bootstrapMasterAndFeed());
+    isBootstrapComplete = false;
+    isInstrumentMasterReady = false;
+    isInitialChainReady = false;
+    bootstrapReadyNotifier.value = false;
+    final bootOk = await _bootstrapMasterAndFeed()
+        .timeout(const Duration(seconds: 12), onTimeout: () => false);
     _startHighFrequencyStreamer();
-    return true;
+    return bootOk;
   }
 
-  Future<void> _bootstrapMasterAndFeed() async {
+  Future<bool> _bootstrapMasterAndFeed() async {
     final masterLoaded = await InstrumentMasterService.instance.loadOrRefreshMaster();
+    isInstrumentMasterReady = masterLoaded;
     if (masterLoaded) {
       for (final idx in UnderlyingIndex.values) {
         final exps = InstrumentMasterService.instance.getExpiriesForIndex(idx);
@@ -334,20 +346,27 @@ class MarketDataEngine implements MarketDataProvider {
         availableTradingCapital =
             await AngelSmartApiEngine.instance.fetchRmsCapital();
         activeDataSource = 'ANGEL_SMARTAPI';
-        isConnected = true;
-        connectionStatusText = 'Connecting SmartStream WebSocket v2...';
+        connectionStatusText = 'Hydrating initial option chain & SmartStream WS...';
 
         await fetchOptionChainSnapshot(activeStreamingIndex);
+        isInitialChainReady =
+            (optionChainRows[activeStreamingIndex]?.isNotEmpty ?? false);
         await _connectAngelWebSocket();
+        isConnected = true;
+        isBootstrapComplete = masterLoaded;
+        bootstrapReadyNotifier.value = isBootstrapComplete;
+        refreshIndexFeedHealth();
         onDataUpdated?.call();
-        return;
+        return isBootstrapComplete;
       }
       isConnected = false;
       connectionStatusText = AngelSmartApiEngine.instance.lastError.isNotEmpty
           ? AngelSmartApiEngine.instance.lastError
           : 'Angel One session inactive';
+      isBootstrapComplete = false;
+      bootstrapReadyNotifier.value = false;
       onDataUpdated?.call();
-      return;
+      return false;
     }
 
     if (enableLegacyDhan && _credentials != null && _credentials!.isConfigured) {
@@ -357,7 +376,7 @@ class MarketDataEngine implements MarketDataProvider {
         isConnected = true;
         connectionStatusText = 'Dhan API Connected';
         onDataUpdated?.call();
-        return;
+        return isConnected;
       }
     }
 
@@ -365,6 +384,7 @@ class MarketDataEngine implements MarketDataProvider {
     activeDataSource = 'NONE';
     connectionStatusText = 'NO DATA - Connect Angel One SmartAPI';
     onDataUpdated?.call();
+      return isConnected;
   }
 
   Future<void> reconnectAngelWebSocketAfterRenewal() async {

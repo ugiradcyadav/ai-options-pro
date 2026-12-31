@@ -136,7 +136,6 @@ class _QuickTradeSheetState extends State<_QuickTradeSheet> {
     });
   }
 
-  @override
   Future<void> _loadSpotBarsForKronos() async {
     final bars = await ForeverDatabase.instance
         .getRecentBars(indexName: widget.index.label, limit: 128);

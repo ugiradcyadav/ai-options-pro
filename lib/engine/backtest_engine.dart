@@ -109,6 +109,32 @@ class BacktestEngine {
     return '${ist.year}-${ist.month}-${ist.day}';
   }
 
+  /// O(log N) binary-search causal prefix slice (`timestampMs <= tsMs`), avoiding
+  /// repeated O(N) filtering across every minute bar during backtest replay.
+  static List<OneMinEnrichedBar> sliceCausalBars(
+    List<OneMinEnrichedBar> sortedBars,
+    int tsMs,
+  ) {
+    if (sortedBars.isEmpty) return const [];
+    if (sortedBars.length > 1 &&
+        sortedBars.first.timestampMs > sortedBars.last.timestampMs) {
+      return sortedBars
+          .where((s) => s.timestampMs <= tsMs)
+          .toList(growable: false);
+    }
+    int lo = 0;
+    int hi = sortedBars.length;
+    while (lo < hi) {
+      final mid = (lo + hi) >> 1;
+      if (sortedBars[mid].timestampMs <= tsMs) {
+        lo = mid + 1;
+      } else {
+        hi = mid;
+      }
+    }
+    return sortedBars.sublist(0, lo);
+  }
+
   static Future<BacktestReport> runBacktest({
     UnderlyingIndex index = UnderlyingIndex.nifty50,
     String timeframe = '15m',
@@ -440,6 +466,7 @@ class BacktestEngine {
     final spotBars = allBars
         .where((b) => b.optionType.toUpperCase() == 'SPOT')
         .toList();
+    spotBars.sort((a, b) => a.timestampMs.compareTo(b.timestampMs));
     final optionBars = allBars
         .where((b) => b.optionType.toUpperCase() != 'SPOT')
         .toList();
@@ -594,7 +621,7 @@ class BacktestEngine {
       }
 
       final causalSpots =
-          spotBars.where((s) => s.timestampMs <= ts).toList();
+          sliceCausalBars(spotBars, ts);
 
       final sig = priceActionVwapMode
           ? _evaluatePriceActionVwapEntry(

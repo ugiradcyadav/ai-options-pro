@@ -1,6 +1,5 @@
 import '../widgets/neon_terminal_widgets.dart';
 import 'package:ai_options_pro/core/app_error_logger.dart';
-import 'dart:math' as math;
 import 'package:flutter/material.dart';
 import 'package:intl/intl.dart' hide TextDirection;
 import '../../core/models.dart';
@@ -658,7 +657,6 @@ class _HomeScreenState extends State<HomeScreen> {
     DataHealthStatus health,
     bool mlTrained,
   ) {
-    final hCol = _healthColor(health);
     return Container(
       clipBehavior: Clip.antiAlias,
       decoration: BoxDecoration(

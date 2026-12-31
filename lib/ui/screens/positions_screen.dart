@@ -1,5 +1,4 @@
 import 'package:flutter/material.dart';
-import 'package:intl/intl.dart' hide TextDirection;
 import '../../core/models.dart';
 import '../../data/market_data_engine.dart';
 import '../../engine/exit_manager.dart';

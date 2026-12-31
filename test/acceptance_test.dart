@@ -1,3 +1,4 @@
+import 'package:ai_options_pro/data/forever_db.dart';
 import 'package:ai_options_pro/data/market_data_engine.dart';
 import 'package:ai_options_pro/core/app_error_logger.dart';
 import 'package:ai_options_pro/engine/reopen_gap_catchup_engine.dart';
@@ -44,7 +45,6 @@ import 'package:ai_options_pro/engine/williams_fractal_engine.dart';
 import 'package:ai_options_pro/ui/widgets/index_spot_chart_sheet.dart';
 import 'package:ai_options_pro/ui/widgets/option_premium_chart.dart';
 import 'package:ai_options_pro/ui/widgets/pre_spike_institutional_card.dart';
-import 'package:ai_options_pro/data/instrument_master_service.dart';
 import 'package:ai_options_pro/engine/risk_engine.dart';
 import 'package:ai_options_pro/engine/statutory_cost_service.dart';
 import 'package:ai_options_pro/engine/backtest_engine.dart';
@@ -3516,6 +3516,63 @@ void main() {
       );
       expect(AppErrorLogger.recentErrors.length, equals(1));
       expect(AppErrorLogger.recentErrors.first.source, equals('pass2_test'));
+    });
+  });
+
+  group('Pass 3 Hardening: O(log N) Causal Backtest Slicing, Vault Coverage & Honest Feed Bootstrap', () {
+    test('BacktestEngine.sliceCausalBars matches linear filter strictly without future leakage', () {
+      final baseMs = DateTime.utc(2026, 12, 31, 4, 0).millisecondsSinceEpoch;
+      final bars = List.generate(
+        200,
+        (i) => OneMinEnrichedBar(
+          timestampMs: baseMs + i * 60000,
+          contractId: 'SPOT_NIFTY',
+          indexName: 'NIFTY 50',
+          expiry: '2026-12-31',
+          strike: 0,
+          optionType: 'SPOT',
+          strikeOffset: 0,
+          underlyingSpot: 25900.0 + i,
+          open: 25900.0 + i,
+          high: 25905.0 + i,
+          low: 25895.0 + i,
+          close: 25902.0 + i,
+          intervalVolume: 0,
+          absoluteOi: 0,
+        ),
+      );
+
+      final cutoffTs = baseMs + 99 * 60000;
+      final fast = BacktestEngine.sliceCausalBars(bars, cutoffTs);
+      final slow = bars.where((b) => b.timestampMs <= cutoffTs).toList();
+      expect(fast.length, equals(100));
+      expect(fast.length, equals(slow.length));
+      expect(fast.last.timestampMs, equals(cutoffTs));
+      expect(fast.any((b) => b.timestampMs > cutoffTs), isFalse);
+
+      // Before first bar -> empty
+      expect(BacktestEngine.sliceCausalBars(bars, baseMs - 60000), isEmpty);
+      // After last bar -> all bars
+      expect(BacktestEngine.sliceCausalBars(bars, baseMs + 999 * 60000).length, equals(200));
+    });
+
+    test('ForeverDatabase Vault table lists cover core tables with zero overlap & index SQL is defined', () {
+      final appendSet = ForeverDatabase.vaultAppendOnlyTables.toSet();
+      final keyedSet = ForeverDatabase.vaultKeyedStateTables.toSet();
+      expect(appendSet.intersection(keyedSet), isEmpty);
+      expect(appendSet.contains('one_min_bars'), isTrue);
+      expect(keyedSet.contains('ml_calibration_state'), isTrue);
+      expect(ForeverDatabase.pass3IndexStatements.length, greaterThanOrEqualTo(3));
+      for (final sql in ForeverDatabase.pass3IndexStatements) {
+        expect(sql.toUpperCase(), contains('CREATE INDEX IF NOT EXISTS'));
+        expect(sql, contains('one_min_bars'));
+      }
+    });
+
+    test('MarketDataEngine bootstrap readiness flags default false until bootstrap finishes', () {
+      final mde = MarketDataEngine.instance;
+      expect(mde.isFeedFullyReady, isFalse);
+      expect(mde.feedHealthFor(UnderlyingIndex.nifty50).level, isNot(equals(FeedHealthLevel.live)));
     });
   });
 }

@@ -1,7 +1,5 @@
 import 'package:ai_options_pro/core/app_error_logger.dart';
-import 'dart:convert';
 import 'dart:math' as math;
-import 'package:http/http.dart' as http;
 import '../core/models.dart';
 import 'angel_smartapi_engine.dart';
 import 'market_data_engine.dart';
@@ -163,10 +161,8 @@ class FlowDataEngine {
 
       final byToken = <String, Map>{};
       for (final item in fetched) {
-        if (item is Map) {
-          final tok = (item['symbolToken'] ?? '').toString();
-          if (tok.isNotEmpty) byToken[tok] = item;
-        }
+        final tok = (item['symbolToken'] ?? '').toString();
+        if (tok.isNotEmpty) byToken[tok] = item;
       }
 
       final vixMap = byToken[indiaVixToken];

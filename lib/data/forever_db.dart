@@ -11,7 +11,20 @@ class ForeverDatabase {
   static final ForeverDatabase instance = ForeverDatabase._();
   ForeverDatabase._();
 
-  static const int _dbVersion = 12;
+  static const int _dbVersion = 13;
+
+  /// Pass 3 Hardening: Composite indexes on `one_min_bars` for fast Kronos, Backtest & Gap-Sync queries.
+  static const List<String> pass3IndexStatements = [
+    'CREATE INDEX IF NOT EXISTS idx_one_min_bars_idx_type_ts ON one_min_bars(index_name, option_type, timestamp_ms DESC)',
+    'CREATE INDEX IF NOT EXISTS idx_one_min_bars_contract_ts ON one_min_bars(contract_id, timestamp_ms DESC)',
+    'CREATE INDEX IF NOT EXISTS idx_one_min_bars_idx_exp_ts ON one_min_bars(index_name, expiry, timestamp_ms DESC)',
+  ];
+
+  Future<void> _createPass3PerformanceIndexes(Database db) async {
+    for (final sql in pass3IndexStatements) {
+      await db.execute(sql);
+    }
+  }
   static const String _dbFileName = 'ai_options_pro_forever.db';
   Database? _db;
 
@@ -40,10 +53,14 @@ class ForeverDatabase {
     await _createStep17PatternScorecardTable(db);
     await _createStep18PreSpikeRadarTable(db);
     await _createStep19UnusualFlowTable(db);
+    await _createPass3PerformanceIndexes(db);
   }
 
   Future<void> _onUpgrade(
       Database db, int oldVersion, int newVersion) async {
+    if (oldVersion < 13) {
+      await _createPass3PerformanceIndexes(db);
+    }
     if (oldVersion < 12) {
       await _createStep19UnusualFlowTable(db);
     }
