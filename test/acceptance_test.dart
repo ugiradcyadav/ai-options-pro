@@ -3539,6 +3539,10 @@ void main() {
           close: 25902.0 + i,
           intervalVolume: 0,
           absoluteOi: 0,
+          delta: 1.0,
+          gamma: 0.0,
+          theta: 0.0,
+          vega: 0.0,
         ),
       );
 
