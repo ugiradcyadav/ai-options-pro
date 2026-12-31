@@ -847,8 +847,8 @@ class LiveTradeBracketManager {
           productType: 'INTRADAY',
           price: orderType == 'LIMIT' ? execPrice : 0.0,
         
-          purpose: BrokerOrderPurpose.protectiveSl,
-          authorizedBracketId: b.id,
+          purpose: BrokerOrderPurpose.newEntry,
+          manualConfirmationToken: manualConfirmationToken,
         );
         if (entryResp['ok'] != true) {
           rejectMsg = (entryResp['message'] ?? 'Angel order rejected').toString();
@@ -909,7 +909,7 @@ class LiveTradeBracketManager {
             triggerPrice: slSnapped,
           
           purpose: BrokerOrderPurpose.protectiveSl,
-          authorizedBracketId: b.id,
+          authorizedBracketId: _liveAuthBracketId,
         );
           if (slResp['ok'] == true) {
             final sid = (slResp['orderId'] ?? '').toString();
