@@ -30,23 +30,40 @@ class _LiveBarBuilder {
   double high;
   double low;
   double close;
-  int volume;
+  int lastCumulativeVolume;
+  int intervalVolume;
   int oi;
 
   _LiveBarBuilder({
     required this.minuteBucketMs,
     required this.open,
-    required this.volume,
+    required int initialCumulativeVolume,
+    int initialIntervalVolume = 0,
     required this.oi,
   })  : high = open,
         low = open,
-        close = open;
+        close = open,
+        lastCumulativeVolume = initialCumulativeVolume,
+        intervalVolume = initialIntervalVolume;
 
-  void update(double price, int vol, int currentOi) {
+  int get volume => intervalVolume;
+
+  void update(double price, int cumulativeVol, int currentOi) {
+    if (!price.isFinite || price <= 0) return;
     if (price > high) high = price;
     if (price < low) low = price;
     close = price;
-    if (vol > volume) volume = vol;
+    if (cumulativeVol > 0) {
+      if (lastCumulativeVolume <= 0) {
+        lastCumulativeVolume = cumulativeVol;
+      } else if (cumulativeVol >= lastCumulativeVolume) {
+        intervalVolume += (cumulativeVol - lastCumulativeVolume);
+        lastCumulativeVolume = cumulativeVol;
+      } else {
+        // Day rollover / broker feed reset: re-baseline without negative or bogus spike
+        lastCumulativeVolume = cumulativeVol;
+      }
+    }
     if (currentOi > 0) oi = currentOi;
   }
 }
@@ -110,6 +127,142 @@ class MarketDataEngine implements MarketDataProvider {
   };
 
   final Map<String, _LiveBarBuilder> _barBuilders = {};
+  final Map<String, int> _lastCumulativeVolByKey = {};
+  final Map<UnderlyingIndex, TypedFeedHealthState> indexFeedHealth = {
+    for (final idx in UnderlyingIndex.values) idx: TypedFeedHealthState.initial,
+  };
+  final ValueNotifier<int> indexFeedHealthVersion = ValueNotifier<int>(0);
+
+  /// Pure non-negative per-minute volume delta helper (unit-tested):
+  /// - First observation (`previousCumulativeVol == null`) returns 0 (never dumps cumulative day volume!)
+  /// - Normal monotonic rise returns `current - previous`
+  /// - Rollover / out-of-order drop returns 0 (never negative or artificial spike)
+  static int computeIntervalVolumeDelta({
+    required int? previousCumulativeVol,
+    required int currentCumulativeVol,
+  }) {
+    if (currentCumulativeVol <= 0 || previousCumulativeVol == null || previousCumulativeVol <= 0) {
+      return 0;
+    }
+    if (currentCumulativeVol >= previousCumulativeVol) {
+      return currentCumulativeVol - previousCumulativeVol;
+    }
+    return 0;
+  }
+
+  /// Pure per-index feed health classifier (unit-tested):
+  /// Prevents global `isConnected == true` from masking an individual stale/dead index feed.
+  static TypedFeedHealthState evaluateIndexFeedHealth({
+    required int nowMs,
+    required int spotTsMs,
+    required int optionTsMs,
+    required bool globalConnected,
+  }) {
+    if (!globalConnected) {
+      return const TypedFeedHealthState(
+        level: FeedHealthLevel.failed,
+        ageSec: 0,
+        reason: 'Broker feed disconnected',
+      );
+    }
+    final latestSpotAge =
+        spotTsMs > 0 ? math.max(0, ((nowMs - spotTsMs) / 1000.0).floor()) : -1;
+    final latestOptAge =
+        optionTsMs > 0 ? math.max(0, ((nowMs - optionTsMs) / 1000.0).floor()) : -1;
+
+    if (latestSpotAge < 0 && latestOptAge < 0) {
+      return const TypedFeedHealthState(
+        level: FeedHealthLevel.delayed,
+        ageSec: 0,
+        reason: 'Awaiting index ticks...',
+      );
+    }
+    final worstAge = (latestSpotAge >= 0 && latestOptAge >= 0)
+        ? math.max(latestSpotAge, latestOptAge)
+        : math.max(latestSpotAge, latestOptAge);
+
+    if (worstAge >= 45) {
+      return TypedFeedHealthState(
+        level: FeedHealthLevel.failed,
+        ageSec: worstAge,
+        reason: 'Index feed stalled (${worstAge}s)',
+      );
+    }
+    if (worstAge >= 12) {
+      return TypedFeedHealthState(
+        level: FeedHealthLevel.delayed,
+        ageSec: worstAge,
+        reason: 'Index ticks delayed (${worstAge}s)',
+      );
+    }
+    return TypedFeedHealthState(
+      level: FeedHealthLevel.live,
+      ageSec: worstAge,
+      reason: 'Live',
+    );
+  }
+
+  TypedFeedHealthState feedHealthFor(UnderlyingIndex index) =>
+      indexFeedHealth[index] ?? TypedFeedHealthState.initial;
+
+  void refreshIndexFeedHealth([int? nowMsOverride]) {
+    final now = nowMsOverride ?? DateTime.now().millisecondsSinceEpoch;
+    bool changed = false;
+    for (final idx in UnderlyingIndex.values) {
+      final next = evaluateIndexFeedHealth(
+        nowMs: now,
+        spotTsMs: spotQuoteTimestampMs[idx] ?? 0,
+        optionTsMs: optionQuoteTimestampMs[idx] ?? 0,
+        globalConnected: isConnected,
+      );
+      if (indexFeedHealth[idx] != next) {
+        indexFeedHealth[idx] = next;
+        changed = true;
+      }
+    }
+    if (changed) {
+      indexFeedHealthVersion.value++;
+    }
+  }
+
+  /// Updates the live 1-minute OHLCV bar builder on EVERY raw tick so zero intrabar wicks are missed
+  /// and intervalVolume reflects true per-minute delta rather than cumulative day volume.
+  _LiveBarBuilder _ingestLiveBarTick({
+    required String key,
+    required int minuteBucketMs,
+    required double price,
+    required int cumulativeVol,
+    required int oi,
+  }) {
+    final existing = _barBuilders[key];
+    if (existing == null || existing.minuteBucketMs != minuteBucketMs) {
+      final prevCum = existing != null
+          ? existing.lastCumulativeVolume
+          : _lastCumulativeVolByKey[key];
+      final initialDelta = computeIntervalVolumeDelta(
+        previousCumulativeVol: prevCum,
+        currentCumulativeVol: cumulativeVol,
+      );
+      final created = _LiveBarBuilder(
+        minuteBucketMs: minuteBucketMs,
+        open: price,
+        initialCumulativeVolume: cumulativeVol,
+        initialIntervalVolume: initialDelta,
+        oi: oi,
+      );
+      _barBuilders[key] = created;
+      if (cumulativeVol > 0) {
+        _lastCumulativeVolByKey[key] = cumulativeVol;
+      }
+      return created;
+    } else {
+      existing.update(price, cumulativeVol, oi);
+      if (cumulativeVol > 0) {
+        _lastCumulativeVolByKey[key] = existing.lastCumulativeVolume;
+      }
+      return existing;
+    }
+  }
   final Map<String, UnderlyingIndex> _spotTokenToIndex = {
     for (final u in UnderlyingIndex.values)
       AngelSmartApiEngine.spotTokenForIndex(u): u,
@@ -351,6 +504,17 @@ class MarketDataEngine implements MarketDataProvider {
     if (spotIdx != null) {
       spotPrices[spotIdx] = tick.ltp;
       spotQuoteTimestampMs[spotIdx] = nowMs;
+      if (tick.ltp > 0) {
+        final mb = (nowMs ~/ 60000) * 60000;
+        _ingestLiveBarTick(
+          key: 'SPOT_${spotIdx.dhanSymbol}',
+          minuteBucketMs: mb,
+          price: tick.ltp,
+          cumulativeVol: 0,
+          oi: 0,
+        );
+      }
+      refreshIndexFeedHealth(nowMs);
       if (tick.changePct != null) {
         spotChangePct[spotIdx] = tick.changePct!;
       }
@@ -378,6 +542,17 @@ class MarketDataEngine implements MarketDataProvider {
             : null;
 
         optionQuoteTimestampMs[target.index] = nowMs;
+        if (tick.ltp > 0 && tick.token.isNotEmpty) {
+          final mb = (nowMs ~/ 60000) * 60000;
+          _ingestLiveBarTick(
+            key: tick.token,
+            minuteBucketMs: mb,
+            price: tick.ltp,
+            cumulativeVol: tick.volume,
+            oi: oiLots ?? (target.isCall ? cur.ceOi : cur.peOi),
+          );
+        }
+        refreshIndexFeedHealth(nowMs);
         rows[target.rowIndex] = target.isCall
             ? cur.copyWith(
                 ceLtp: tick.ltp,
@@ -560,18 +735,13 @@ class MarketDataEngine implements MarketDataProvider {
     final db = ForeverDatabase.instance;
 
     final spotKey = 'SPOT_${index.dhanSymbol}';
-    final spotBuilder = _barBuilders[spotKey];
-    if (spotBuilder == null || spotBuilder.minuteBucketMs != minuteBucket) {
-      _barBuilders[spotKey] = _LiveBarBuilder(
-        minuteBucketMs: minuteBucket,
-        open: spot,
-        volume: 0,
-        oi: 0,
-      );
-    } else {
-      spotBuilder.update(spot, 0, 0);
-    }
-    final sb = _barBuilders[spotKey]!;
+    final sb = _ingestLiveBarTick(
+      key: spotKey,
+      minuteBucketMs: minuteBucket,
+      price: spot,
+      cumulativeVol: 0,
+      oi: 0,
+    );
     await db.insertOneMinBar(
       OneMinEnrichedBar(
         timestampMs: minuteBucket,
@@ -604,18 +774,13 @@ class MarketDataEngine implements MarketDataProvider {
         final oi = isCall ? r.ceOi : r.peOi;
         if (ltp <= 0 || cid.isEmpty) continue;
 
-        final existing = _barBuilders[cid];
-        if (existing == null || existing.minuteBucketMs != minuteBucket) {
-          _barBuilders[cid] = _LiveBarBuilder(
-            minuteBucketMs: minuteBucket,
-            open: ltp,
-            volume: vol,
-            oi: oi,
-          );
-        } else {
-          existing.update(ltp, vol, oi);
-        }
-        final b = _barBuilders[cid]!;
+        final b = _ingestLiveBarTick(
+          key: cid,
+          minuteBucketMs: minuteBucket,
+          price: ltp,
+          cumulativeVol: vol,
+          oi: oi,
+        );
         final bid = isCall ? r.ceBid : r.peBid;
         final ask = isCall ? r.ceAsk : r.peAsk;
         double? spreadPct;
@@ -638,7 +803,7 @@ class MarketDataEngine implements MarketDataProvider {
             high: b.high,
             low: b.low,
             close: b.close,
-            intervalVolume: math.max(0, vol),
+            intervalVolume: math.max(0, b.intervalVolume),
             absoluteOi: oi,
             oiChange5m: isCall ? r.ceOiChange5m : r.peOiChange5m,
             oiChange15m: isCall ? r.ceOiChange15m : r.peOiChange15m,

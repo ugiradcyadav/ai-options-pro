@@ -1,3 +1,5 @@
+import 'package:ai_options_pro/data/market_data_engine.dart';
+import 'package:ai_options_pro/core/app_error_logger.dart';
 import 'package:ai_options_pro/engine/reopen_gap_catchup_engine.dart';
 import 'package:flutter/material.dart';
 import 'package:ai_options_pro/ui/theme/quant_theme.dart';
@@ -3383,6 +3385,137 @@ void main() {
         nowMs: t0 + 4000,
       );
       expect(afterRevoke.allowed, isFalse);
+    });
+  });
+
+  group('Pass 2 Hardening: True Volume Delta, Intrabar Wicks, Per-Index Health, ML OOS Floor & Durable Error Logs', () {
+    test('computeIntervalVolumeDelta computes per-minute delta and ignores cumulative startup/rollover spikes', () {
+      // First tick ever seen (no baseline) -> 0 (not 50M cumulative day volume!)
+      expect(
+        MarketDataEngine.computeIntervalVolumeDelta(
+          previousCumulativeVol: null,
+          currentCumulativeVol: 50000000,
+        ),
+        equals(0),
+      );
+
+      // Normal monotonic increase -> exact delta
+      expect(
+        MarketDataEngine.computeIntervalVolumeDelta(
+          previousCumulativeVol: 50000000,
+          currentCumulativeVol: 50001250,
+        ),
+        equals(1250),
+      );
+
+      // Duplicate / flat tick -> 0
+      expect(
+        MarketDataEngine.computeIntervalVolumeDelta(
+          previousCumulativeVol: 50001250,
+          currentCumulativeVol: 50001250,
+        ),
+        equals(0),
+      );
+
+      // Out-of-order / day-rollover drop -> 0 (never negative or bogus huge jump)
+      expect(
+        MarketDataEngine.computeIntervalVolumeDelta(
+          previousCumulativeVol: 50001250,
+          currentCumulativeVol: 350,
+        ),
+        equals(0),
+      );
+    });
+
+    test('evaluateIndexFeedHealth isolates individual stale index even when global WS is connected', () {
+      final now = DateTime.utc(2026, 12, 31, 6, 0).millisecondsSinceEpoch;
+
+      // Healthy live index (2s old)
+      final live = MarketDataEngine.evaluateIndexFeedHealth(
+        nowMs: now,
+        spotTsMs: now - 2000,
+        optionTsMs: now - 3000,
+        globalConnected: true,
+      );
+      expect(live.level, equals(FeedHealthLevel.live));
+
+      // Stale spot (18s old) while globalConnected == true -> DELAYED!
+      final delayed = MarketDataEngine.evaluateIndexFeedHealth(
+        nowMs: now,
+        spotTsMs: now - 18000,
+        optionTsMs: now - 4000,
+        globalConnected: true,
+      );
+      expect(delayed.level, equals(FeedHealthLevel.delayed));
+
+      // Dead index (65s old) while globalConnected == true -> FAILED!
+      final failed = MarketDataEngine.evaluateIndexFeedHealth(
+        nowMs: now,
+        spotTsMs: now - 65000,
+        optionTsMs: now - 70000,
+        globalConnected: true,
+      );
+      expect(failed.level, equals(FeedHealthLevel.failed));
+    });
+
+    test('SadhuMlEngine rejects NaN/Inf inputs, tiny OOS sets (<10), and flags low-N OOS reliability', () {
+      // 1. Tiny 42-row dataset -> rejected due to minTotalSamples / minOosSamples floor
+      final tinyX = List.generate(42, (i) => [i.toDouble(), (i % 2).toDouble()]);
+      final tinyY = List.generate(42, (i) => i % 2);
+      final tinyRep = SadhuMlEngine.instance.trainOnRealDataset(
+        features: tinyX,
+        labels: tinyY,
+      );
+      expect(tinyRep.trained, isFalse);
+
+      // 2. Corrupted NaN/Inf rows are scrubbed and rejected if too few clean samples remain
+      final badX = List.generate(60, (i) => [i < 25 ? double.nan : i.toDouble(), 1.0]);
+      final badY = List.generate(60, (i) => i % 2);
+      final badRep = SadhuMlEngine.instance.trainOnRealDataset(
+        features: badX,
+        labels: badY,
+      );
+      expect(badRep.trained, isFalse);
+
+      // 3. Clean 60-sample dataset trains with >=10 OOS samples (never 2!) and marks low-N confidence
+      final x60 = List.generate(60, (i) => [i % 2 == 0 ? 2.5 : -2.5, i % 2 == 0 ? 1.8 : -1.8]);
+      final y60 = List.generate(60, (i) => i % 2 == 0 ? 1 : 0);
+      final rep60 = SadhuMlEngine.instance.trainOnRealDataset(
+        features: x60,
+        labels: y60,
+      );
+      expect(rep60.trained, isTrue);
+      expect(rep60.oosSamples, greaterThanOrEqualTo(SadhuMlEngine.minOosSamples));
+      expect(rep60.isOosStatisticallyReliable, isFalse);
+
+      // 4. Non-finite inference feature fails safely without NaN probability
+      final pred = SadhuMlEngine.instance.predict([double.nan, double.infinity]);
+      expect(pred.calibratedProb.isFinite, isTrue);
+    });
+
+    test('AppErrorLogger persists records via sink and hydrates cleanly across restarts', () async {
+      final persistedStore = <Map<String, dynamic>>[];
+      AppErrorLogger.clear();
+      AppErrorLogger.attachPersistenceSink((entries) async {
+        persistedStore
+          ..clear()
+          ..addAll(entries.map((e) => e.toJson()));
+      });
+
+      AppErrorLogger.record('pass2_test', StateError('Simulated restart crash'));
+      await AppErrorLogger.flushPersistedErrorsNow();
+      expect(persistedStore.length, greaterThanOrEqualTo(1));
+      expect(persistedStore.first['source'], equals('pass2_test'));
+
+      // Simulate cold app restart
+      AppErrorLogger.clear();
+      expect(AppErrorLogger.recentErrors, isEmpty);
+
+      AppErrorLogger.hydratePersistedEntries(
+        persistedStore.map(TypedErrorRecord.fromJson).toList(),
+      );
+      expect(AppErrorLogger.recentErrors.length, equals(1));
+      expect(AppErrorLogger.recentErrors.first.source, equals('pass2_test'));
     });
   });
 }

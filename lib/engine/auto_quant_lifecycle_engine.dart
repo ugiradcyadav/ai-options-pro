@@ -282,6 +282,33 @@ class AutoQuantLifecycleEngine {
 
   /// Startup zero-warmup hydration + automatic expired-expiry data purge.
   Future<void> onAppStartup() async {
+    // Pass 2 Hardening: Hydrate persisted error logs & attach durable SQLite sink
+    try {
+      final rawErrs = await ForeverDatabase.instance
+          .loadMlCalibrationState('app_error_log_v1');
+      if (rawErrs != null && rawErrs.isNotEmpty) {
+        final decoded = jsonDecode(rawErrs);
+        if (decoded is List) {
+          final loaded = <TypedErrorRecord>[];
+          for (final item in decoded) {
+            if (item is Map) {
+              loaded.add(
+                  TypedErrorRecord.fromJson(Map<String, dynamic>.from(item)));
+            }
+          }
+          AppErrorLogger.hydratePersistedEntries(loaded);
+        }
+      }
+    } catch (_err, _st) {
+      AppErrorLogger.record('error_log_hydrate', _err, _st);
+    }
+    AppErrorLogger.attachPersistenceSink((entries) async {
+      await ForeverDatabase.instance.saveMlCalibrationState(
+        stateKey: 'app_error_log_v1',
+        payloadJson: jsonEncode(entries.map((e) => e.toJson()).toList()),
+        updatedAtMs: DateTime.now().millisecondsSinceEpoch,
+      );
+    });
     if (_startupDone) return;
     _startupDone = true;
     try {

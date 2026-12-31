@@ -59,6 +59,7 @@ class SadhuMlTrainingReport {
   final int trainSamples;
   final int calSamples;
   final int oosSamples;
+  bool get isOosStatisticallyReliable => oosSamples >= SadhuMlEngine.minReliableOosSamples;
   final double oosAccuracyPct;
   final double oosBalancedAccPct;
   final double oosPrecisionPct;
@@ -108,7 +109,9 @@ class SadhuMlEngine {
   static final SadhuMlEngine instance = SadhuMlEngine._();
   SadhuMlEngine._();
 
-  static const int minTotalSamples = 40;
+  static const int minTotalSamples = 50;
+  static const int minOosSamples = 10;
+  static const int minReliableOosSamples = 30;
   static const int embargoGap = 5;
 
   List<BoostedStump> _stumps = [];
@@ -141,14 +144,25 @@ class SadhuMlEngine {
         statusNote: 'Sadhu ML Untrained — waiting for real dataset.',
       );
     }
-    final margin = _rawScore(features);
+    final safeFeatures = features
+        .map((v) => v.isFinite ? v : 0.0)
+        .toList(growable: false);
+    if (safeFeatures.isEmpty) {
+      return const SadhuMlPrediction(
+        isTrained: false,
+        calibratedProb: 0.50,
+        rawMargin: 0.0,
+        statusNote: 'Invalid empty feature vector.',
+      );
+    }
+    final margin = _rawScore(safeFeatures);
     final prob = _sigmoid(_plattA * margin + _plattB);
     return SadhuMlPrediction(
       isTrained: true,
       calibratedProb: prob,
       rawMargin: margin,
       statusNote:
-          'Sadhu ML (${_stumps.length} stumps • BalAcc ${lastReport.oosBalancedAccPct.toStringAsFixed(1)}% • Brier ${lastReport.oosBrierScore.toStringAsFixed(3)})',
+          'Sadhu ML (${_stumps.length} stumps • BalAcc ${lastReport.oosBalancedAccPct.toStringAsFixed(1)}% • OOS ${lastReport.oosSamples}${lastReport.isOosStatisticallyReliable ? "" : " LOW-N"} • Brier ${lastReport.oosBrierScore.toStringAsFixed(3)})',
     );
   }
 
@@ -159,7 +173,26 @@ class SadhuMlEngine {
     int maxRounds = 24,
     double shrinkage = 0.35,
   }) {
-    final n = math.min(features.length, labels.length);
+    // Pass 2 Hardening: Strict dataset validation (reject NaN/Inf, shape mismatch, invalid labels)
+    final rawN = math.min(features.length, labels.length);
+    final cleanFeatures = <List<double>>[];
+    final cleanLabels = <int>[];
+    int? expectedDim;
+    for (int i = 0; i < rawN; i++) {
+      final row = features[i];
+      final lbl = labels[i];
+      if (row.isEmpty || (lbl != 0 && lbl != 1)) continue;
+      if (expectedDim == null) {
+        expectedDim = row.length;
+      } else if (row.length != expectedDim) {
+        continue;
+      }
+      if (row.any((v) => !v.isFinite)) continue;
+      cleanFeatures.add(row);
+      cleanLabels.add(lbl);
+    }
+
+    final n = cleanFeatures.length;
     if (n < minTotalSamples) {
       lastReport = SadhuMlTrainingReport(
         trained: false,
@@ -170,27 +203,57 @@ class SadhuMlEngine {
         oosBrierScore: 0.25,
         stumpCount: 0,
         trainedAtIso: '',
-        note: 'Need $minTotalSamples real samples to train Sadhu ML (have $n).',
+        note: 'Need $minTotalSamples clean samples to train Sadhu ML (have $n valid of $rawN).',
       );
       return lastReport;
     }
 
-    final trainEnd = (n * 0.65).floor();
-    final calStart = math.min(n - 10, trainEnd + embargoGap);
-    final calEnd = math.min(n - 5, calStart + ((n - calStart) * 0.5).floor());
-    final oosStart = math.min(n - 2, calEnd + embargoGap);
+    // Chronological purged embargo split without silent 2-sample OOS clamping
+    final trainEnd = (n * 0.55).floor();
+    final calStart = trainEnd + embargoGap;
+    final remAfterCalEmbargo = n - calStart - embargoGap;
+    final calLen = math.max(5, (remAfterCalEmbargo * 0.35).floor());
+    final calEnd = calStart + calLen;
+    final oosStart = calEnd + embargoGap;
+    final oosCount = n - oosStart;
 
-    if (trainEnd < 20 || calEnd <= calStart + 3 || oosStart >= n - 1) {
-      lastReport = SadhuMlTrainingReport.untrained;
+    if (trainEnd < 24 || calEnd <= calStart + 3 || oosCount < minOosSamples) {
+      lastReport = SadhuMlTrainingReport(
+        trained: false,
+        trainSamples: 0,
+        calSamples: 0,
+        oosSamples: math.max(0, oosCount),
+        oosAccuracyPct: 0.0,
+        oosBrierScore: 0.25,
+        stumpCount: 0,
+        trainedAtIso: '',
+        note: 'Insufficient OOS samples (${math.max(0, oosCount)} < $minOosSamples min).',
+      );
       return lastReport;
     }
 
-    final xTrain = features.sublist(0, trainEnd);
-    final yTrain = labels.sublist(0, trainEnd);
-    final xCal = features.sublist(calStart, calEnd);
-    final yCal = labels.sublist(calStart, calEnd);
-    final xOos = features.sublist(oosStart, n);
-    final yOos = labels.sublist(oosStart, n);
+    final xTrain = cleanFeatures.sublist(0, trainEnd);
+    final yTrain = cleanLabels.sublist(0, trainEnd);
+    final xCal = cleanFeatures.sublist(calStart, calEnd);
+    final yCal = cleanLabels.sublist(calStart, calEnd);
+    final xOos = cleanFeatures.sublist(oosStart, n);
+    final yOos = cleanLabels.sublist(oosStart, n);
+
+    final hasBothClassesTrain = yTrain.contains(1) && yTrain.contains(0);
+    if (!hasBothClassesTrain) {
+      lastReport = SadhuMlTrainingReport(
+        trained: false,
+        trainSamples: xTrain.length,
+        calSamples: xCal.length,
+        oosSamples: xOos.length,
+        oosAccuracyPct: 0.0,
+        oosBrierScore: 0.25,
+        stumpCount: 0,
+        trainedAtIso: '',
+        note: 'Training window has only 1 class — waiting for balanced market outcomes.',
+      );
+      return lastReport;
+    }
 
     final numFeat = xTrain.first.length;
 
